@@ -6,6 +6,10 @@ Newest first. A release is a tagged commit.
 
 A player's track title is read even when every player number from 1 to 4 is taken.
 
+### Scenarios
+
+- Press Hot Cue 1 or jump one beat in either direction on a CDJ-2000NXS2.
+
 ### Compatibility changes
 
 - Listen plays what the sound port serves when the bench has one: the same decks, input and sound files, in the page's drums. A deck a mixer has off the air is still left out of Listen, but not of the sound port, which stays before the faders. Without a sound port, in the demo and on a phone that cannot stream, Listen keeps the page's own drums.
