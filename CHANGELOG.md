@@ -8,7 +8,7 @@ A player's track title is read even when every player number from 1 to 4 is take
 
 ### Scenarios
 
-- Press Hot Cue 1 or jump one beat in either direction on a CDJ-2000NXS2.
+- Control loops, recall Hot Cue 1 and jump one beat in either direction on a CDJ-2000NXS2.
 
 ### Compatibility changes
 
