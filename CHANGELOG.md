@@ -12,6 +12,8 @@ A player's track title is read even when every player number from 1 to 4 is take
 - Record hot cue, beat jump and loop button presses when Deckbench sends them.
 - Set quarter- and half-beat loops and jump 1, 2, 4, 8 or 16 beats on simulated decks.
 
+A mix on the real players can be recorded and replayed on them, and the page has pads for three player models.
+
 ### Compatibility changes
 
 - Listen plays what the sound port serves when the bench has one: the same decks, input and sound files, in the page's drums. A deck a mixer has off the air is still left out of Listen, but not of the sound port, which stays before the faders. Without a sound port, in the demo and on a phone that cannot stream, Listen keeps the page's own drums.
@@ -27,6 +29,24 @@ A player's track title is read even when every player number from 1 to 4 is take
 - Read track info gets the title of a USB or SD track from the stick's rekordbox database when the bench has no
   player 1 to 4 to ask as, or the player refuses it. Only the title then, not the artist or the key.
 
+### The page
+
+- Cards of a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2 have hot cues, beat jumps, loops, Quantize and Slip.
+- STACK in the header, or `?view=stack`, shows every deck and player as a thin row. CARDS goes back.
+- The Phone dialog can make a link that opens on the stacked view.
+- Simulated decks have quarter- and half-beat loops, and jumps of 1, 2, 4, 8 or 16 beats.
+
+### Scenarios
+
+- RECORD MIX in the Scenario tab records what the real players do as a scenario that replays it on them.
+- `python -m deckbench.mixrecord` makes the same scenario from a capture.
+- A recording keeps the pads pressed from Deckbench. What it cannot replay is noted at its time.
+- `player` steps can press the pads of the three models.
+- `on_beat` makes a step wait for a beat of a deck, a player or the tempo master.
+- A failed expectation marked `required` ends the scenario.
+- `phase_to` in an expectation says how far a player's beats are from another's.
+- RUN first checks the players, Player control and the tracks a scenario needs, and lists what is not ready.
+
 ## v0.7.0
 
 The CDJ-3000's track info, waveforms and beat grids are read, and the bench refuses requests that could stop it.
@@ -34,14 +54,6 @@ The CDJ-3000's track info, waveforms and beat grids are read, and the bench refu
 ### The page
 
 - The demo's first visit is welcomed with what it shows and where to follow Deckbench.
-
-### Scenarios
-
-- Record what the real players do as a scenario that plays it again on them, with RECORD MIX in the Scenario tab
-  or `python -m deckbench.mixrecord` from a capture. What the network cannot do is noted at its time.
-- End a scenario at a failed `required` expectation, as a recorded mix's setup does.
-- Wait for a beat of a deck, a real player or the tempo master with `on_beat`. A recorded mix starts each player
-  on the master's beat.
 
 ### Observation and diagnostics
 
