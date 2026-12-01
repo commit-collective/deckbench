@@ -461,6 +461,8 @@ class Monitor:
         d["name"] = d["name"] or text(data, 0x0B, 0x1F)
         d["number"] = d["number"] if d["number"] is not None else data[0x21]
         st = d["status"]
+        if self.mix is not None and 1 <= bar <= 4 and not d["ours"] and not d["unit"]:
+            self.mix.beat(d["number"], bar, now)
         if 1 <= bar <= 4:
             pos = bar - 1.0
             good = d.get("good_status")

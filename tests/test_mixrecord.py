@@ -213,7 +213,7 @@ class Recording(unittest.TestCase):
         one.state = "playing"
         for _ in range(10):
             t += 0.2
-            one.beat += 1
+            one.beat = 1 + int((t - 1.2) * 128 / 60)
             keep()
         scenario = from_capture(packets, "from a capture")
         self.assertEqual(scenario["name"], "from a capture")

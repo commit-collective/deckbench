@@ -1627,6 +1627,28 @@ class Prolink(Protocol):
         grid = entries[0]["data"].get("grid") if entries else None
         return grid[index][1] if grid and 0 <= index < len(grid) else None
 
+    def read_cues(self, key, sender, source):
+        from ..waveforms import read_track_cues
+        cues = None
+        try:
+            cues = read_track_cues(source["ip"], sender.address, sender.number, key[3], key[4], self.ports.query)
+        except (ValueError, OSError, EOFError) as error:
+            log("hot cues of %s on %s not read: %s" % (key[4], key[0], error))
+        with self.wave_lock:
+            if key in self.waves:
+                self.waves[key].update({"retry_cues": time.time() + 30} if cues is None else {"cues": cues})
+
+    def known_analysis(self, source, slot, rbid):
+        """The grid, and the hot cues if they were read, of a track whose waveform the bench has, or None."""
+        with self.wave_lock:
+            for k, entry in self.waves.items():
+                if (k[1], k[3], k[4]) == (source, slot, rbid):
+                    found = {"grid": entry["data"].get("grid")}
+                    if "cues" in entry:
+                        found["cues"] = entry["cues"]
+                    return found
+        return None
+
     def wave_key(self, device):
         """(key, sender, source, None) for a player's track whose waveform can be read, or (None, None, None, why).
         The key names the source that hosts the media (address, number, MAC), the slot, the track and the style."""
@@ -1674,6 +1696,12 @@ class Prolink(Protocol):
                 untitled = [k for k in linked if k in self.waves and not self.waves[k].get("titled")
                             and now >= self.waves[k].get("retry_title", 0)]
             self.follow_linked(devices)
+            mix = self.monitor.mix                  # while a mix is recorded, the hot cues too, to know one that is pressed
+            with self.wave_lock:
+                cueless = [k for k in self.waves if mix is not None and mix.recording and k in wanted
+                           and "cues" not in self.waves[k] and now >= self.waves[k].get("retry_cues", 0)]
+            if not todo and cueless:
+                self.read_cues(cueless[0], *wanted[cueless[0]])
             if not todo and untitled:
                 key = untitled[0]
                 sender, source = wanted[key]

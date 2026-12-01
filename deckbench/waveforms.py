@@ -14,6 +14,8 @@ EXT, EXT_REPLY = 0x2C04, 0x4F02                         # an analysis tag of the
 PREVIEW, PREVIEW_REPLY = 0x2004, 0x4402                 # the blue overview
 BLUE_DETAIL, BLUE_DETAIL_REPLY = 0x2904, 0x4A02         # the blue detail
 GRID, GRID_REPLY = 0x2204, 0x4602
+CUES_EXT, CUES_EXT_REPLY = 0x2B04, 0x4E02               # the cue list of the newer analysis: eight hot cues
+CUES, CUES_REPLY = 0x2104, 0x4702                       # the older one: three
 MAIN, DATA = 1, 8                                       # menu contexts of the requests
 RATE = 150                                              # detail samples a second, in both styles
 LIMIT = 1024 * 1024                                     # bytes a blob may have (read_exact's cap too)
@@ -134,6 +136,53 @@ def decode_grid(data):
         beats.append([ms, bar, bpm100])
         previous = ms
     return beats
+
+
+def decode_cues_ext(data):
+    """The hot cues of a newer cue list: entries that begin with their own length, little-endian, with the hot cue at
+    byte 4 (0 a memory cue), 1 for a cue or 2 for a loop at byte 6, and the time in milliseconds at byte 12."""
+    cues, at = [], 0
+    while at + 20 <= len(data):
+        size = struct.unpack_from("<I", data, at)[0]
+        if size < 20 or at + size > len(data):
+            break
+        slot, kind, ms = data[at + 4], data[at + 6], struct.unpack_from("<I", data, at + 12)[0]
+        if 1 <= slot <= 8 and kind in (1, 2):
+            cues.append({"slot": slot, "ms": float(ms), "loop": kind == 2})
+        at += size
+    return cues
+
+
+def decode_cues(data):
+    """The hot cues of an older cue list: 36 bytes each, a loop at byte 0, in use at byte 1, the hot cue at byte 2, the
+    time in 150ths of a second at byte 12."""
+    cues = []
+    for at in range(0, len(data) - 35, 36):
+        if data[at + 1] and 1 <= data[at + 2] <= 8:
+            cues.append({"slot": data[at + 2], "ms": struct.unpack_from("<I", data, at + 12)[0] * 1000.0 / 150.0,
+                         "loop": bool(data[at])})
+    return cues
+
+
+def read_track_cues(address, source, number, slot, rbid, query_port=12523, timeout=5):
+    """The hot cues stored with a track: [{"slot", "ms", "loop"}], asked as read_track_waveforms does. The newer list is
+    asked first, then the older one, each in a session of its own: a player that does not know one may hang up."""
+    from .metadata import session
+    from .protocols.prolink import message
+    error = None
+    for request, reply, args, decode in (
+            (CUES_EXT, CUES_EXT_REPLY, [("n", rmst(number, MAIN, slot)), ("n", rbid), ("n", 0)], decode_cues_ext),
+            (CUES, CUES_REPLY, [("n", rmst(number, DATA, slot)), ("n", rbid)], decode_cues)):
+        try:
+            with session(address, source, number, query_port, timeout) as exchange:
+                kind, got = exchange(1, request, args)
+                exchange.sock.sendall(message(2, 0x0100, []))
+            if kind != reply or len(got) < 4 or got[3][0] != "b":
+                raise Unavailable("no cue list for this track (answer %#x)" % kind)
+            return decode(got[3][1])
+        except (ValueError, OSError, EOFError) as e:
+            error = e
+    raise error
 
 
 def read_track_waveforms(address, source, number, slot, rbid, query_port=12523, timeout=10):

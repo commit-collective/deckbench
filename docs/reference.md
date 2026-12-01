@@ -285,8 +285,8 @@ scenario step. Load an analyzed rekordbox track first.
 Set up the intended loop state before a replay step. These commands use the
 player's button handlers and their effect depends on the deck's state.
 
-Record Mix saves these commands when Deckbench sends them. Unexplained
-position changes are kept as notes because status alone cannot identify the button. Remote recall of a saved
+Record Mix saves these commands when Deckbench sends them, and works out those pressed on the
+player from what it does (see [Recording a mix](scenarios.md#recording-a-mix)). Remote recall of a saved
 hot loop landed one beat early in one hardware test.
 
 `POST /api/player/IP/command/play-pause?number=N` (or `cue`, one tap) needs

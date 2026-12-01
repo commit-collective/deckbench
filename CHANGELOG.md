@@ -40,8 +40,10 @@ A mix on the real players can be recorded and replayed on them, and the page has
 
 - RECORD MIX in the Scenario tab records what the real players do as a scenario that replays it on them.
 - `python -m deckbench.mixrecord` makes the same scenario from a capture.
-- A recording keeps the pads pressed from Deckbench. What it cannot replay is noted at its time.
+- A recording keeps the pads pressed from Deckbench, and works out the beat jumps, hot cues and loops pressed on the
+  three models. What it cannot replay is noted at its time.
 - `player` steps can press the pads of the three models.
+- `only_if` makes a `player` step depend on the player's state.
 - `on_beat` makes a step wait for a beat of a deck, a player or the tempo master.
 - A failed expectation marked `required` ends the scenario.
 - `phase_to` in an expectation says how far a player's beats are from another's.

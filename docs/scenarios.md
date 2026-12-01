@@ -106,8 +106,18 @@ On a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2, Record Mix keeps the exact loop, hot
 Replay checks the track, plus the active-loop state for loop buttons. It also checks a loop start or exit when the
 recording saw that change. The active flag cannot verify a resize or whether an exited loop is saved.
 
-Physical presses that show up only as an unexplained loop or jump, pitch moves and ejects become timed `log` steps and
-notes. A track starts from its cue or first beat when loaded, and a player that started elsewhere is noted.
+What is pressed on one of these players itself is worked out from what its statuses say it did. Such a step says
+`inferred`, and has an `only_if`: it is done only if the player has the track, plays, and loops or not as it did then.
+
+- A beat jump is a move of a whole number of beats that the model has a jump for.
+- A hot cue is a landing on one that the bench read with the track, so it needs Read track info and the track's
+  waveform. Hot cues are read while a mix is recorded. One set during it is not known.
+- A loop of 2 to 32 beats is known once it has gone round, and is made again with the beat loop of that length where it
+  starts. A CDJ-3000 says its loop's length, short ones too. Half, double and RELOOP/EXIT follow. A loop that was left
+  before it went round was not heard, and is left out.
+
+What cannot be told stays a timed `log` step and a note: a loop of a beat or less on the older players, a search, a jump
+to a place that is no hot cue, scratching. Pitch moves and ejects are noted too. A track starts from its cue or first beat when loaded, and a player that started elsewhere is noted.
 Mixer faders and EQ are done by hand.
 
 A track's title and artist go with its load when the bench has read them (Read track info, or a player's card). When a
@@ -147,6 +157,9 @@ message says what was wrong: `bpm is 126.0 (wanted near 130 +-0.5)`.
 
 An expectation can be `required`: when it fails, the scenario ends there, as one whose start is not right would only
 go further wrong: `{"do": "expect_player", "player": 2, "match": {"online": true}, "required": true}`.
+
+A `player` step can have `only_if`, a match against that player as in `expect_player`. When it does not hold, the step is
+not done and fails, and the scenario goes on.
 
 Any step can be done on a beat. `on_beat` names whose beat: `{"deck": 2}` (a bench deck), `{"player": 3}` (a real player)
 or `{"master": true}` (the tempo master, a deck or a player), with `"beat": 1` to 4 for a place in the bar. When the

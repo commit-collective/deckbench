@@ -56,6 +56,9 @@ An `expect_player` that holds can then measure how far that player's beats are f
 {"player": n} or {"master": true}. Its message says it in milliseconds, after the player's next beat (2.5 s at most).
 A recorded mix puts it after each PLAY done on a beat, to see how close the replay came.
 
+A `player` step can have `only_if`, a match against that player (as in `expect_player`): when it does not hold, the step
+is not done and fails, and the scenario goes on.
+
 Any step can have `when`, a match against the device under test (as in `expect_unit`): the step is done only if it holds
 at that moment, so a scenario can bring a device that keeps its state to where it starts: {"do": "unit", "press": "sync",
 "when": {"synced": false}}.
@@ -131,6 +134,8 @@ class Scenario:
                 raise ScenarioError("step %r: on_beat is {\"deck\": n}, {\"player\": n} or {\"master\": true}" % (step,))
             if "beat" in target and target["beat"] not in (1, 2, 3, 4):
                 raise ScenarioError("step %r: on_beat's beat is 1 to 4" % (step,))
+        if "only_if" in step and (do != "player" or not isinstance(step["only_if"], dict)):
+            raise ScenarioError("step %r: only_if is a match against the player, on a player step" % (step,))
         target = step.get("phase_to")
         if target is not None and (do != "expect_player" or not isinstance(target, dict)
                                    or sum(k in target for k in ("player", "master")) != 1):
@@ -301,6 +306,10 @@ class Scenario:
         elif do == "mixer":
             return world.protocol_action("mixer", step)
         elif do == "player":
+            if "only_if" in step:
+                state = world.player_state(int(step["player"]))
+                if not matches(state, step["only_if"]):
+                    return False, "not done: %s" % (explain(state, step["only_if"]) or "the player is not as it was")
             return world.protocol_action("player", step)
         elif do == "expect_player":
             return Scenario.wait_for(lambda: world.player_state(int(step["player"])), step["match"],
