@@ -43,6 +43,7 @@ A mix on the real players can be recorded and replayed on them, and the page has
 - A recording keeps the pads pressed from Deckbench, and works out the beat jumps, hot cues and loops pressed on the
   three models. What it cannot replay is noted at its time.
 - `player` steps can press the pads of the three models.
+- A replay takes a player to where it started playing with beat jumps, a `seek` step, before its PLAY.
 - `only_if` makes a `player` step depend on the player's state.
 - `on_beat` makes a step wait for a beat of a deck, a player or the tempo master.
 - A failed expectation marked `required` ends the scenario.

@@ -20,15 +20,15 @@ to where it was, at the master's tempo of the replay.
 
 A replay begins with a setup: each player is checked (on the link, the same model, stopped) and loads the track it had
 when the recording began. The recorded events follow, at their seconds after the start of the recording plus the setup's
-time. A track starts from where the player puts it when it loads (its cue, or its first beat): a mix that played a track
-from elsewhere is noted.
+time. A track starts from where the player puts it when it loads (its cue, or its first beat). A player that started from
+elsewhere is first taken there with beat jumps (`seek`).
 """
 import argparse
 import json
 import threading
 import time
 
-from .mixinfer import BUTTON_STATUS_WINDOW, Follower
+from .mixinfer import BUTTON_STATUS_WINDOW, Follower, place_of, seek_presses
 from .protocols.monitor import model_title
 from .protocols.transport import BEAT_LOOPS, EXTRA_SETTLE, HOT_CUES, BEAT_JUMPS
 from .protocols.prolink import Prolink
@@ -41,6 +41,7 @@ SETUP = 12.0            # the setup's seconds before the first recorded event, w
 SETUP_PLAIN = 3.0       # the same when no player loads a track before the mix
 PITCH_STEP = 0.1        # a pitch moved by less, in percent, is not noted
 MERGE = 3.0             # pitch moves of one player closer in time than this are one note
+SEEK_TIME = 8.0         # seconds a replay gives a player to reach where it starts, by beat jumps
 STATUS_LAG = 0.1        # a status says a player started about this long after PLAY was pressed (they come each 0.2 s)
 
 
@@ -93,7 +94,8 @@ class MixRecorder:
 
     def _add_player(self, number, name, st, t):
         self.players[number] = {"name": name, "model": model_title(name), "first": dict(st), "first_t": t,
-                                "last": dict(st), "last_t": t, "hold": None, "pitch": st.get("pitch")}
+                                "last": dict(st), "last_t": t, "hold": None, "pitch": st.get("pitch"),
+                                "landed": place_of(st) if st.get("state") not in RUNNING else None}
 
         def add(when, what, /, **details):
             last = self.players[number]["last"]
@@ -140,6 +142,7 @@ class MixRecorder:
         if key != before:
             p["hold"] = None
             p["follower"].new_track()
+            p["landed"] = place_of(st) if st["rbid"] and st.get("state") not in RUNNING else None
             if st["rbid"]:
                 add("load", rbid=st["rbid"], source=st["source"], slot=st["slot"], track_type=st.get("track_type"))
             else:
@@ -156,7 +159,8 @@ class MixRecorder:
             elif began is not None:
                 self.events.append((began, number, "cue_hold", {"seconds": round(t - began, 2)}))
         elif was not in RUNNING and now in RUNNING:
-            detail = {"track": track, "from": prev.get("track_beat"), "on": self.master_beat(number, t)}
+            detail = {"track": track, "from": prev.get("track_beat"), "place": place_of(prev), "landed": p["landed"],
+                      "on": self.master_beat(number, t)}
             self.events.append((t, number, "play", detail))
             p["follower"].started(prev, st, t, prev_t, detail)
         elif was in RUNNING and now not in RUNNING:
@@ -166,6 +170,8 @@ class MixRecorder:
                 add("pause")
             elif now not in HELD:
                 add("stopped", state=now)
+        if p["landed"] is None and key == before and now not in RUNNING and st.get("rbid"):
+            p["landed"] = place_of(st)          # where a load put it, once it said
         elif was == "paused" and now == "cued":
             add("cue")
         if now == "searching" and was != "searching":
@@ -278,15 +284,17 @@ def build(players, events, name, titles=None):
             setup.append({"at": lead - 1, "do": "player", "player": n, "press": "master"})
             setup.append({"at": lead - 1, "do": "expect_player", "player": n, "match": {"master": True}, "within": 1})
         if st.get("state") in RUNNING:
-            events.append((0.0, n, "play", {"from": None, "already": True}))
+            events.append((0.0, n, "play", {"from": None, "already": True, "place": place_of(st)}))
 
     # the recorded events, after the setup
     # A prompt status can arrive on the same clock tick as the command.
     ordered = sorted(events, key=lambda event: (event[0], event[2] != "button"))
     events = merge_pitch(match_button_status(ordered))
     actions = []                    # (at, step, expectation, default within)
+    last = {}                       # each player's last event, after the setup's loads
     for t, n, kind, d in events:
         at = round(lead + t, 2)
+        since, last[n] = last.get(n, 1.0 - lead), t
         how = transport(players.get(n, {}))
         if kind in ("play", "pause", "cue", "cue_hold") and how != "buttons":
             fader = how == "fader"
@@ -332,7 +340,13 @@ def build(players, events, name, titles=None):
                             {"rbid": d["rbid"]}, 10))
         elif kind == "play":
             actions.append(on_beat(at, {"do": "player", "player": n, "press": "play-pause"}, d.get("on")) + ({"play": True}, 2))
-            if d.get("already"):
+            jumps = seek_presses(64, Prolink.extra_buttons({"name": players.get(n, {}).get("name") or ""}))
+            if d.get("place") is not None and jumps and d["place"] != d.get("landed"):
+                # it goes to where it started from while it waits, its seconds taken from before the PLAY
+                begin = max(round(lead + since + 0.3, 2), round(at - SEEK_TIME, 2), 1.0)
+                actions.append((min(begin, at), {"do": "player", "player": n, "seek": d["place"],
+                                                 "only_if": dict(d.get("track") or {}, play=False)}, None, 0))
+            elif d.get("already"):
                 note(at, "player %d was playing when the recording began: it starts from where it loads, not from "
                          "where it was" % n)
             elif d.get("from") not in (None, 0, 1):

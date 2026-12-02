@@ -56,6 +56,9 @@ An `expect_player` that holds can then measure how far that player's beats are f
 {"player": n} or {"master": true}. Its message says it in milliseconds, after the player's next beat (2.5 s at most).
 A recorded mix puts it after each PLAY done on a beat, to see how close the replay came.
 
+A `player` step with `seek` (a beat of the track, counted from 0) brings a stopped player there with beat jumps,
+while the scenario goes on: the player's next step waits for it, 20 seconds at most.
+
 A `player` step can have `only_if`, a match against that player (as in `expect_player`): when it does not hold, the step
 is not done and fails, and the scenario goes on.
 
@@ -142,8 +145,10 @@ class Scenario:
             raise ScenarioError("step %r: phase_to is {\"player\": n} or {\"master\": true}, on an expect_player" % (step,))
         if step.get("required") and not do.startswith("expect"):
             raise ScenarioError("step %r: only an expectation can be required" % (step,))
-        if do == "player" and ("press" in step) == ("load" in step):
-            raise ScenarioError("step %r: player needs press or load" % (step,))
+        if do == "player" and sum(k in step for k in ("press", "load", "seek")) != 1:
+            raise ScenarioError("step %r: player needs press, load or seek" % (step,))
+        if "seek" in step and (isinstance(step["seek"], bool) or not isinstance(step["seek"], int) or step["seek"] < 0):
+            raise ScenarioError("step %r: seek is a beat of the track, counted from 0" % (step,))
 
     def run(self, world, clock=time.time, sleep=time.sleep, log=None, on_step=None, cancel=None):
         """Runs the steps against the World, at their times (`clock` and `sleep` can be replaced to test). The results.

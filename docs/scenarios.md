@@ -117,7 +117,9 @@ What is pressed on one of these players itself is worked out from what its statu
   before it went round was not heard, and is left out.
 
 What cannot be told stays a timed `log` step and a note: a loop of a beat or less on the older players, a search, a jump
-to a place that is no hot cue, scratching. Pitch moves and ejects are noted too. A track starts from its cue or first beat when loaded, and a player that started elsewhere is noted.
+to a place that is no hot cue, scratching. Pitch moves and ejects are noted too. A player that started from somewhere else than where its track loaded (moved there while stopped, or already playing
+when the recording began) is taken there first with beat jumps, a `seek` step sent while it waits, up to 8 seconds
+before its PLAY. That needs a model with beat jumps, and one that takes them while stopped. It lands on a whole beat.
 Mixer faders and EQ are done by hand.
 
 A track's title and artist go with its load when the bench has read them (Read track info, or a player's card). When a

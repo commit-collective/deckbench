@@ -387,5 +387,47 @@ class CueLists(unittest.TestCase):
         self.assertIsNone(net.known_analysis(2, 3, 78))
 
 
+class Seek(unittest.TestCase):
+    def player(self, moves=True, at=0):
+        net = Prolink(World())
+        state = {"play": False, "state": "paused", "track_beat": at + 1, "online": True}
+        sent = []
+        net.player_state = lambda number: dict(state, buttons=list(Prolink.extra_buttons({"name": "CDJ-2000NXS2"})))
+
+        def api(kind, value, extra=None):
+            sent.append(value)
+            if moves:
+                size = int(value.rsplit("-", 1)[1]) if value[-1].isdigit() else 1
+                state["track_beat"] += size if "forward" in value else -size
+            return 202, {}
+        return net, api, sent
+
+    def test_beat_jumps_take_it_there(self):
+        net, api, sent = self.player(at=3)
+        net.seek_player(2, 40, api)
+        self.assertEqual(sent, ["beat-jump-forward-16", "beat-jump-forward-16", "beat-jump-forward-4", "beat-jump-forward"])
+        event = net.world.events.items[-1]
+        self.assertTrue(event["ok"], event)
+        net, api, sent = self.player(at=40)
+        net.seek_player(2, 7, api)
+        self.assertEqual(sent, ["beat-jump-back-16", "beat-jump-back-16", "beat-jump-back"])
+
+    def test_a_player_that_does_not_move_is_said(self):
+        net, api, sent = self.player(moves=False, at=0)
+        net.SEEK_MOVE = 0.2
+        net.seek_player(2, 32, api)
+        self.assertEqual(sent, ["beat-jump-forward-16"])
+        event = net.world.events.items[-1]
+        self.assertFalse(event["ok"])
+        self.assertIn("may not take beat jumps while stopped", event["text"])
+
+    def test_the_presses_for_a_distance(self):
+        from deckbench.mixinfer import seek_presses
+        three = list(Prolink.extra_buttons({"name": "CDJ-3000"}))
+        self.assertEqual(seek_presses(100, three), ["beat-jump-forward-64", "beat-jump-forward-32", "beat-jump-forward-4"])
+        self.assertEqual(seek_presses(0, three), [])
+        self.assertIsNone(seek_presses(5, []))
+
+
 if __name__ == "__main__":
     unittest.main()

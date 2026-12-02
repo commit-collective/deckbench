@@ -37,6 +37,26 @@ def grid_beat(grid, ms):
     return i + (ms - grid[i][0]) * grid[i][2] / 100.0 / 60000.0
 
 
+def place_of(st):
+    """Where a stopped player is, in whole beats of its track counted from 0, as a status says it: at its cue, the beat
+    it stands on. None if it does not count beats."""
+    if st.get("stands") is not None:
+        return int(st["stands"])
+    return st["track_beat"] - 1 if st.get("track_beat") else None
+
+
+def seek_presses(distance, buttons):
+    """The beat jumps that move a player `distance` beats, the longest first: [name...], or None if it has none."""
+    sizes = [s for s in reversed(JUMPS) if jump_name(s) in buttons]
+    if not sizes:
+        return None
+    presses, left = [], abs(distance)
+    for size in sizes:
+        presses += [jump_name(size, distance > 0)] * (left // size)
+        left %= size
+    return presses
+
+
 def jump_name(size, forward=True):
     return "beat-jump-%s%s" % ("forward" if forward else "back", "" if size == 1 else "-%d" % size)
 

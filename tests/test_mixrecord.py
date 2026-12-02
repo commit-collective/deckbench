@@ -85,8 +85,8 @@ class Session:
 
 
 def actions(scenario):
-    return [(s["at"], s["player"], s.get("press") or "load %s" % s.get("load")) for s in scenario["steps"]
-            if s["do"] == "player"]
+    return [(s["at"], s["player"], s.get("press") or ("seek %s" % s["seek"] if "seek" in s else "load %s" % s.get("load")))
+            for s in scenario["steps"] if s["do"] == "player"]
 
 
 class Recording(unittest.TestCase):
@@ -188,7 +188,9 @@ class Recording(unittest.TestCase):
         self.assertTrue(any(x.get("press") == "sync-on" and x["player"] == 1 for x in scenario["steps"]))
         self.assertTrue(any(x["do"] == "player" and x.get("load") == 8 and x["slot"] == "sd" for x in scenario["steps"]))
         notes = " / ".join(scenario["notes"])
-        self.assertIn("player 1 was playing when the recording began", notes)
+        seek = next(x for x in scenario["steps"] if "seek" in x)
+        self.assertEqual((seek["player"], seek["seek"]), (1, 39))           # where it was, before it plays again
+        self.assertLess(seek["at"], next(x for x in scenario["steps"] if x.get("press") == "play-pause")["at"])
         self.assertIn("player 2: set its pitch to +3.00 %", notes)
 
     def test_the_bench_decks_and_nothing_heard_are_left_out(self):
@@ -198,6 +200,21 @@ class Recording(unittest.TestCase):
         self.assertFalse(s.recorder.recording)
         s.recorder.observe(1, "CDJ", {"state": "cued"}, 101.0)       # not recording: nothing kept
         self.assertEqual(s.recorder.snapshot()["players"], [])
+
+    def test_a_player_started_where_it_was_moved_to(self):
+        s = Session()
+        one = Player(2)
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+        s.hear(one)
+        s.wait(2, one)
+        one.state, one.beat = "paused", 65                          # searched there while stopped
+        s.wait(2, one)
+        one.state = "playing"
+        s.wait(1, one)
+        scenario = s.recorder.stop()
+        Scenario(scenario)
+        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "seek 64", "play-pause"])
+        self.assertNotIn("notes", scenario)
 
     def test_a_capture_gives_the_same_scenario(self):
         one = Player(2)
