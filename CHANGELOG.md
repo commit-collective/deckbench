@@ -4,15 +4,8 @@ Newest first. A release is a tagged commit.
 
 ## Not yet released
 
-A player's track title is read even when every player number from 1 to 4 is taken.
-
-### Scenarios
-
-- Use beat loops, hot cues, beat jumps, Quantize and Slip on CDJ-3000, CDJ-2000NXS2 and XDJ-1000MK2 cards and in scenarios.
-- Record hot cue, beat jump and loop button presses when Deckbench sends them.
-- Set quarter- and half-beat loops and jump 1, 2, 4, 8 or 16 beats on simulated decks.
-
-A mix on the real players can be recorded and replayed on them, and the page has pads for three player models.
+A mix on the real players can be recorded and replayed on them, and the page has pads for three player models. A
+player's track title is read even when every player number from 1 to 4 is taken.
 
 ### Compatibility changes
 
@@ -23,14 +16,6 @@ A mix on the real players can be recorded and replayed on them, and the page has
 ### The page
 
 - A deck with no sound file shows the waveform of its drums on its strip, on the deck's beat grid, in the demo too.
-
-### Observation and diagnostics
-
-- Read track info gets the title of a USB or SD track from the stick's rekordbox database when the bench has no
-  player 1 to 4 to ask as, or the player refuses it. Only the title then, not the artist or the key.
-
-### The page
-
 - Cards of a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2 have hot cues, beat jumps, loops, Quantize and Slip.
 - STACK in the header, or `?view=stack`, shows every deck and player as a thin row. CARDS goes back.
 - The Phone dialog can make a link that opens on the stacked view.
@@ -49,6 +34,11 @@ A mix on the real players can be recorded and replayed on them, and the page has
 - A failed expectation marked `required` ends the scenario.
 - `phase_to` in an expectation says how far a player's beats are from another's.
 - RUN first checks the players, Player control and the tracks a scenario needs, and lists what is not ready.
+
+### Observation and diagnostics
+
+- Read track info gets the title of a USB or SD track from the stick's rekordbox database when the bench has no
+  player 1 to 4 to ask as, or the player refuses it. Only the title then, not the artist or the key.
 
 ## v0.7.0
 
