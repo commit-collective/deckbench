@@ -71,18 +71,49 @@ class PlayerControl(unittest.TestCase):
         self.feed()
         self.assertIsNone(self.net.info()["devices"][0]["metadata"])
 
-    def test_metadata_availability_follows_sender_switch(self):
+    def test_metadata_without_a_sender_comes_from_the_drive(self):
+        """No bench player 1 to 4 to ask the database as: the title is read from the media's export.pdb instead, from
+        the bench's address. A CD track has no export.pdb: that one needs a player to ask as."""
         def state():
             return self.net.info()["devices"][0]
-        self.assertFalse(state()["metadata_available"])
-        self.assertIn("enable", state()["metadata_reason"])
-        self.world.decks[3].enabled = True
         self.assertTrue(state()["metadata_available"])
-        self.world.decks[3].enabled = False
-        self.assertFalse(state()["metadata_available"])
-        with patch("deckbench.metadata.read_track_metadata") as read:
-            self.assertEqual(self.call("metadata", "refresh")[0], 400)
+        with patch("deckbench.metadata.read_track_metadata") as read, \
+                patch.object(Prolink, "drive_metadata", return_value={"title": "From the drive"}) as drive:
+            self.assertEqual(self.call("metadata", "refresh")[0], 200)
         read.assert_not_called()
+        self.assertEqual(drive.call_args.args[1:3], (3, 102))
+        self.assertEqual(state()["metadata"]["title"], "From the drive")
+        self.assertEqual(state()["waveform"]["state"], "none")          # a waveform still needs a player to ask as
+        self.assertIn("enable", state()["waveform"]["reason"])
+        device = state()
+        cd = dict(device, status=dict(device["status"], slot=1))
+        self.assertIn("enable", self.net.metadata_context(cd)[2])
+
+    def test_a_refused_database_falls_back_to_the_drive(self):
+        self.world.decks[3].enabled = True
+        with patch("deckbench.metadata.read_track_metadata", side_effect=ValueError("source rejected")), \
+                patch.object(Prolink, "drive_metadata", return_value={"title": "From the drive"}) as drive:
+            self.assertEqual(self.call("metadata", "refresh")[0], 200)
+        self.assertEqual(drive.call_args.args[3], "127.0.0.3")             # from the asking deck's address
+        with patch("deckbench.metadata.read_track_metadata", side_effect=ValueError("source rejected")), \
+                patch.object(Prolink, "drive_metadata", side_effect=OSError("no answer")):
+            code, body = self.call("metadata", "refresh")
+        self.assertEqual(code, 400)
+        self.assertIn("source rejected", body["error"])
+        self.assertIn("no answer", body["error"])
+
+    def test_the_title_is_read_from_a_players_share(self):
+        """End to end against a small NFS server answering as the players do (tests/test_nfs.py)."""
+        from test_nfs import FakePlayer
+        from deckbench.protocols.pdb import build_pdb
+        share = FakePlayer({"/C/PIONEER/rekordbox/export.pdb": build_pdb({101: "Other", 102: "Caf\u00e9 on the drive"})},
+                           address=self.ip)
+        self.addCleanup(share.stop)
+        self.net.nfs_portmap = share.port
+        self.assertEqual(self.call("metadata", "refresh")[0], 200)
+        self.assertEqual(self.net.info()["devices"][0]["metadata"]["title"], "Caf\u00e9 on the drive")
+        self.assertEqual(self.call("metadata", "refresh")[0], 200)      # read again only if the file changed
+        self.assertEqual(share.names.count("export.pdb"), 2)            # looked up each time, for its size and date
 
     def test_metadata_requires_analyzed_track_and_unambiguous_source(self):
         self.world.decks[3].enabled = True
@@ -91,7 +122,7 @@ class PlayerControl(unittest.TestCase):
             candidate = dict(device, status=dict(device["status"], **changes))
             self.assertIn(word, self.net.metadata_context(candidate)[2])
         self.world.decks[3].unplugged = True
-        self.assertFalse(self.net.info()["devices"][0]["metadata_available"])
+        self.assertIsNone(self.net.metadata_context(device)[0])         # no one to ask as: the drive is read
 
     def test_unicast_targets_only_the_chosen_player(self):
         self.call("arm", "1")

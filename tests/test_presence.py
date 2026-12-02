@@ -115,7 +115,7 @@ class Presence(unittest.TestCase):
         status = Prolink(other, profile="cdj-2000nxs2").decks[3].status()
         self.net.monitor.feed(status, "169.254.10.93", self.net.ports.update)
         device = next(d for d in self.net.monitor.snapshot() if d["number"] == 3)
-        self.assertIsNotNone(self.net.metadata_context(device)[2])     # no presence yet: no one to ask as
+        self.assertIsNone(self.net.metadata_context(device)[0])        # no presence yet: no one to ask as
         link = self.net.decks[1]
         link.send = lambda sock, packet, addr: None
         link.presence(None, 100.0, 0.0)

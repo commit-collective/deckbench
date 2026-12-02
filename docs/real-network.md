@@ -341,6 +341,9 @@ observer announcements and raises a network warning. Announcements resume and th
 **Read track info** queries the reported track's source player, not necessarily the player playing it. This is a
 bounded, read-only request, separate from player control. Older players require an announced unused number 1 to 4,
 which the bench's presence and `--observe` take by themselves, or an unused bench deck in that range that is on.
+When none is free, as with four players on the link, or the player refuses, the title of a USB or SD track is read
+from the stick's `PIONEER/rekordbox/export.pdb` over NFS instead, as a player reads a linked track. Only the title
+comes that way. The file is read once for each stick, and again only after it changed.
 The query requires an analyzed track with a reported ID and an unambiguous online source. Missing artist or duration
 fields remain unknown. Network audio, remote loading and waveform downloads are not provided by this query.
 Firewall TCP rules for serving metadata are not needed for this outgoing query, though local security policies can

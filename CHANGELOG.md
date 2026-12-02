@@ -4,9 +4,16 @@ Newest first. A release is a tagged commit.
 
 ## Not yet released
 
+A player's track title is read even when every player number from 1 to 4 is taken.
+
 ### Compatibility changes
 
 - The emulator's adapter is now `--adapter djs1000-emulator`, as its repository was renamed. `djs1000-emu` still works.
+
+### Observation and diagnostics
+
+- Read track info gets the title of a USB or SD track from the stick's rekordbox database when the bench has no
+  player 1 to 4 to ask as, or the player refuses it. Only the title then, not the artist or the key.
 
 ## v0.7.0
 

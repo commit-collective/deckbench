@@ -715,6 +715,7 @@ class Prolink(Protocol):
         self.session_audio = None           # else this run's own folder, removed when the bench stops
         self.nfs_portmap = 111              # the players' portmapper (a test's own server is elsewhere)
         self.pdbs = collections.OrderedDict()   # (address, MAC, slot): ((size, mtime), {id: {title, path}}) of its export.pdb
+        self.pdb_lock = threading.Lock()        # the track info and the audio workers both use it
         self.audio_files = {}               # (key, size, mtime): the file kept
         self.audio_failed = {}              # key: (when, why), tried again after a minute
         self.info_tried = {}                # metadata key: when the bench last read it by itself (auto_track_info)
@@ -1305,6 +1306,8 @@ class Prolink(Protocol):
             return None, None, "track source is missing or ambiguous"
         sender = self.query_sender(devices)
         if sender is None:
+            if status.get("slot") in (2, 3):
+                return None, peers[0], None     # no one to ask its database: its drive is read instead (drive_metadata)
             return None, None, "enable an unused bench player 1 to 4, or use an observer in that range"
         return sender, peers[0], None
 
@@ -1441,24 +1444,49 @@ class Prolink(Protocol):
             self.session_audio = tempfile.mkdtemp(prefix=self.SESSION_PREFIX)
         return self.session_audio
 
-    def track_path(self, client, source, slot, rbid):
-        """The path of the track's audio file on the media, from its export.pdb, which is read again only when it changed."""
+    def media_track(self, client, source, slot, rbid):
+        """{title, path} of a track of the media, from its export.pdb, which is read again only when it changed."""
         from ..nfs import NotFound
         from .pdb import parse_tracks
         media = (source["ip"], source["mac"], slot)
-        handle, attributes = client.open(slot, "PIONEER/rekordbox/export.pdb")
-        stamp = (attributes["size"], attributes["mtime"])
-        cached = self.pdbs.get(media)
-        if not cached or cached[0] != stamp:
-            parts = []
-            client.read(handle, attributes["size"], parts.append, limit=self.AUDIO_LIMIT)
-            self.pdbs[media] = cached = (stamp, parse_tracks(b"".join(parts)))
-            while len(self.pdbs) > 4:
-                self.pdbs.popitem(last=False)
+        with self.pdb_lock:
+            handle, attributes = client.open(slot, "PIONEER/rekordbox/export.pdb")
+            stamp = (attributes["size"], attributes["mtime"])
+            cached = self.pdbs.get(media)
+            if not cached or cached[0] != stamp:
+                parts = []
+                client.read(handle, attributes["size"], parts.append, limit=self.AUDIO_LIMIT)
+                self.pdbs[media] = cached = (stamp, parse_tracks(b"".join(parts)))
+                while len(self.pdbs) > 4:
+                    self.pdbs.popitem(last=False)
         track = cached[1].get(rbid)
-        if not track or not track["path"]:
+        if not track:
+            raise NotFound("track %d is not in the media's export.pdb" % rbid)
+        return track
+
+    def track_path(self, client, source, slot, rbid):
+        """The path of the track's audio file on the media, from its export.pdb."""
+        from ..nfs import NotFound
+        track = self.media_track(client, source, slot, rbid)
+        if not track["path"]:
             raise NotFound("track %d is not in the media's export.pdb" % rbid)
         return track["path"]
+
+    def drive_metadata(self, source, slot, rbid, bind=None):
+        """The title of a track, from the export.pdb of the media that has it, read over NFS from the player that has the
+        media, as a player reads a linked track. The players share their media with the whole link, a device that is not
+        one of their players 1 to 4 too, which their database server does not answer (seen on a CDJ-2000NXS2 and an
+        XDJ-1000MK2). Only the title: the other fields are in tables this does not read."""
+        from .. import nfs
+        with nfs.Client(source["ip"], bind, self.nfs_portmap) as client:
+            track = self.media_track(client, source, slot, rbid)
+        return {"rbid": rbid, "slot": slot, "title": track["title"], "read_from": "drive"}
+
+    def bench_address(self):
+        """An address of the bench on the players' network, for a request no bench deck makes: its first deck's (the
+        observer's in --observe), or None for the system's choice."""
+        link = next(iter(self.decks.values()), None)
+        return link.address if link else None
 
     def fetch_linked_audio(self, link, key, source):
         import tempfile
@@ -1560,6 +1588,8 @@ class Prolink(Protocol):
         sender, source, reason = self.metadata_context(device)
         if reason:
             return None, None, None, reason
+        if sender is None:
+            return None, None, None, "enable an unused bench player 1 to 4, or use an observer in that range"
         status = device["status"]
         if status["slot"] not in (2, 3):
             return None, None, None, "waveforms are read for SD and USB tracks only"
@@ -1685,21 +1715,35 @@ class Prolink(Protocol):
                      "detail": base64.b64encode(data["detail"]).decode(), "grid": data["grid"]}
 
     def refresh_metadata(self, device):
+        """Reads a player's track info: from the database of the player that has the media, asked as a player 1 to 4,
+        else, when there is none to ask as or the player refuses, the title from the media's export.pdb (drive_metadata)."""
+        from .. import nfs
         from ..metadata import read_track_metadata
         sender, source, reason = self.metadata_context(device)
         if reason:
             return 400, {"error": reason}
         status = device["status"]
-        try:
-            metadata = read_track_metadata(source["ip"], sender.address, sender.number, status["slot"],
-                                           status["rbid"], self.ports.query)
-        except (OSError, EOFError, ValueError) as error:
-            return 400, {"error": "metadata query failed: %s" % error}
+        metadata, errors = None, []
+        if sender is not None:
+            try:
+                metadata = read_track_metadata(source["ip"], sender.address, sender.number, status["slot"],
+                                               status["rbid"], self.ports.query)
+            except (OSError, EOFError, ValueError) as error:
+                errors.append("metadata query failed: %s" % error)
+        if metadata is None and status["slot"] in (2, 3):
+            try:
+                metadata = self.drive_metadata(source, status["slot"], status["rbid"],
+                                               sender.address if sender is not None else self.bench_address())
+            except (nfs.NfsError, OSError, ValueError, struct.error) as error:     # TimeoutError is an OSError
+                errors.append("the media's export.pdb not read: %s" % (str(error) or type(error).__name__))
+        if metadata is None:
+            return 400, {"error": "; ".join(errors)}
         with self._metadata_lock:
             if len(self.track_metadata) >= 128:
                 self.track_metadata.clear()
             self.track_metadata[self.metadata_key(device)] = (time.time(), metadata)
-        self.world.events.add("metadata_read", deck=device["number"], title=metadata.get("title", ""))
+        self.world.events.add("metadata_read", deck=device["number"], title=metadata.get("title", ""),
+                              via=metadata.get("read_from", "database"))
         return 200, {}
 
     # How each model is started and stopped. Fader start is documented as unsupported on the CDJ-3000 and XDJ-XZ. The

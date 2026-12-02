@@ -103,10 +103,12 @@ must look like. Each of these was found by the unit not reacting:
   known player gets an error code (0x0100) to its track request, and a number of 5 or 6 no
   answer at all: the old players only serve 1 to 4. `--refuse-db` makes the bench's decks
   do the first, to test what falls back from it.
-- **Their drives are not open either.** They share them over NFS (version 2, UDP) to
-  169.254.0.0/16 only, and mounting from a device that is not a known player is refused
-  (error 13) from a reserved port too. The bench does not serve NFS: it was written and
-  dropped (it is in the history of the archive branch).
+- **Their drives are open.** They share them over NFS (version 2, UDP) with the whole
+  169.254.0.0/16 link, whatever the device's number. The USB is `/C/` and the SD `/B/`, and the
+  path must be sent in UTF-16LE: an ASCII one is refused with error 13. Seen on a
+  CDJ-2000NXS2 and an XDJ-1000MK2 (2026-12). A player with no media in shares nothing. The
+  bench reads a track's title from there when their database will not answer it. It does
+  not serve NFS itself.
 - **export.pdb** (`deckbench.protocols.pdb`): a made one, from {id: title}, and a reader,
   for tests of what looks titles up in a copy of the file. The layout was checked on a real
   file of 3198 tracks.
