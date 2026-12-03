@@ -158,11 +158,12 @@ What is known of the device is the network's word (`heard`, `master`, `synced`, 
 (`lamp.sync`...): the list is in [adapters.md](adapters.md). A key that is not known never matches. When an expectation fails the
 message says what was wrong: `bpm is 126.0 (wanted near 130 +-0.5)`.
 
-An expectation can be `required`: when it fails, the scenario ends there, as one whose start is not right would only
-go further wrong: `{"do": "expect_player", "player": 2, "match": {"online": true}, "required": true}`.
+An expectation or `player` action can be `required`. If it fails, the scenario ends there.
+For example, `{"do": "expect_player", "player": 2, "match": {"online": true}, "required": true}` requires player 2
+to be online.
 
-A `player` step can have `only_if`, a match against that player as in `expect_player`. When it does not hold, the step is
-not done and fails, and the scenario goes on.
+A `player` step can have `only_if`, a match against that player as in `expect_player`. If the match fails, the
+command is skipped and the step fails.
 
 Any step can be done on a beat. `on_beat` names whose beat: `{"deck": 2}` (a bench deck), `{"player": 3}` (a real player)
 or `{"master": true}` (the tempo master, a deck or a player), with `"beat": 1` to 4 for a place in the bar. When the

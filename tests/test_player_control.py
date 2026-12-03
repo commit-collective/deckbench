@@ -336,7 +336,8 @@ class PlayerControl(unittest.TestCase):
                 for command in commands:
                     i = scenario.steps.index(command)
                     guard = next(step for step in reversed(scenario.steps[:i])
-                                 if step.get("required") and step["at"] == command["at"])
+                                 if step["do"] == "expect_player" and step.get("required")
+                                 and step["at"] == command["at"])
                     self.assertEqual(guard["match"]["rbid"], self.player.rbid)
                     self.assertEqual(guard["match"]["model"], "XDJ-1000MK2")
                     self.assertTrue(scenario.do(self.world, guard, 0)[0])
