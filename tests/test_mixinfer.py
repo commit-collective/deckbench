@@ -210,7 +210,7 @@ class Loops(unittest.TestCase):
                     on = d.steps[0]
                     self.assertEqual(on["on_beat"]["beat"], start % 4 + 1)
                     self.assertAlmostEqual(on["at"], 12 + pressed - 0.75, delta=0.3)
-                    self.assertAlmostEqual(d.steps[1]["at"], 12 + left - 0.25, delta=0.45)
+                    self.assertAlmostEqual(d.steps[1]["at"], 12 + left - 0.1, delta=0.45)
                     self.assertEqual(d.notes, [])
 
     def test_a_loop_set_by_hand_starts_where_IN_was(self):

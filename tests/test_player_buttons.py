@@ -66,6 +66,15 @@ class Packets(unittest.TestCase):
                 actual = transport.CDJ3000_EXTRA_BUTTONS[button]
                 self.assertEqual(transport.packet(0, actual, True)[42:], bytes((0, key, 0, 1, 0, 0)))
 
+    def test_transport_and_pad_buttons_share_the_settle_time(self):
+        for settle in (0.1, 0.037, 0.0):
+            with unittest.mock.patch.object(transport, "SETTLE", settle):
+                for button in ("play-pause", "cue", "hot-cue-delete-1"):
+                    with self.subTest(settle=settle, button=button):
+                        waits = []
+                        transport.press(lambda packet: None, button, waits.append)
+                        self.assertEqual(waits, [settle, transport.HOLD])
+
     def test_release_and_disconnect_follow_a_failed_press(self):
         sent = []
 

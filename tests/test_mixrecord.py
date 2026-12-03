@@ -2,9 +2,11 @@
 """Recording a mix of real players as a scenario that plays it again on them."""
 import threading
 import unittest
+from unittest.mock import patch
 
 from deckbench.core import Deck, World
 from deckbench.mixrecord import MixRecorder, build, from_capture
+from deckbench.protocols import transport
 from deckbench.protocols.prolink import Ports, Prolink
 from deckbench.scenario import Scenario
 
@@ -445,6 +447,22 @@ class Replay(unittest.TestCase):
 
 
 class Build(unittest.TestCase):
+    def test_export_uses_the_configured_settle_time_for_pads(self):
+        track = {"source": 2, "slot": 3, "rbid": 77}
+        players = {2: {"model": "CDJ-3000", "first_t": 0, "first": dict(track, state="paused")}}
+        events = [
+            (1.0, 2, "button", {"track": track, "press": "hot-cue-delete-1"}),
+            (2.0, 2, "jump", {"track": track, "press": "beat-jump-forward", "beat": 1}),
+        ]
+        for settle, explicit_at, beat_at, early in ((0.1, 12.9, 13.4, 100), (0.37, 12.63, 13.13, 370)):
+            with self.subTest(settle=settle), patch.object(transport, "SETTLE", settle):
+                steps = build(players, events, "test")["steps"]
+                explicit = next(step for step in steps if step.get("press") == "hot-cue-delete-1")
+                inferred = next(step for step in steps if step.get("press") == "beat-jump-forward")
+                self.assertEqual(explicit["at"], explicit_at)
+                self.assertEqual(inferred["at"], beat_at)
+                self.assertEqual(inferred["on_beat"]["early"], early)
+
     def test_steps_come_in_time_order_and_a_player_heard_later_is_noted(self):
         players = {4: {"model": "CDJ-3000", "first": {"rbid": 5, "source": 4, "slot": 3, "state": "cued", "sync": False,
                                                        "master": False, "pitch": 0.0}, "first_t": 9.0}}

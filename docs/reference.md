@@ -35,8 +35,9 @@ Options (`python -m deckbench --help`):
 - `--decks N` or `--numbers N,N,...`: the players (default 1 to 4)
 - `--no-track-info`, `--no-waveforms`: start with Read track info by itself, or Read waveforms by itself, off.
   Neither setting is kept from one run to the next, so these are how to have them off from the start.
-- `--press-settle SECONDS`: the wait between connecting to a real player and pressing PLAY/PAUSE or CUE,
-  0.1 s by default. In a CDJ-2000NXS2 test, 0.05 s worked and 0 s missed CUE. Pad commands use a fixed 0.25 s wait.
+- `--press-settle SECONDS`: the wait between connecting to a real player and pressing PLAY/PAUSE, CUE or a pad.
+  The default is 0.1 s. In a CDJ-2000NXS2 test, 0.05 s worked and 0 s missed CUE. Record Mix uses the setting
+  when it schedules pad presses in the exported scenario.
 - `--observe`: announce an observer, with no simulated playback decks, beat packets or database servers.
   `--observer-number N` selects its unused identity, announced at once. Without it, the number is a free 1 to 4,
   taken after 5 seconds of listening, while track info or waveforms are read by itself, and 7 otherwise. This is an announced observer, not a silent packet capture

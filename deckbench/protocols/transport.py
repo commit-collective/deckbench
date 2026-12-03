@@ -47,8 +47,7 @@ CONTROLLER = 54                     # the controller's number in the packets: re
 NAME = b"deckbench probe"           # as tested
 CONNECT, DISCONNECT = 1, 2
 HOLD = 0.1                          # seconds a button is held
-SETTLE = 0.1                        # time to connect before PLAY/PAUSE or CUE
-EXTRA_SETTLE = 0.25                 # connect time used in the physical NXS2 pad tests
+SETTLE = 0.1                        # time to connect before a button press
 
 
 def packet(subtype, button=None, pressed=False, slot=None):
@@ -81,7 +80,7 @@ def down(send, button, pause, slot=None):
     key = (CDJ3000_BUTTONS if slot is None else LEGACY_BUTTONS)[button]
     pressed = packet(0, key, True, slot)
     send(packet(CONNECT, slot=slot))
-    pause(EXTRA_SETTLE if button in EXTRA_COMMANDS else SETTLE)
+    pause(SETTLE)
     try:
         at = time.time()
         send(pressed)

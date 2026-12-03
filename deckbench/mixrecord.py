@@ -28,8 +28,9 @@ import threading
 import time
 
 from .mixinfer import BUTTON_STATUS_WINDOW, Follower, place_of
+from .protocols import transport as player_transport
 from .protocols.monitor import model_title
-from .protocols.transport import BEAT_LOOPS, EXTRA_SETTLE, HOT_CUES, BEAT_JUMPS
+from .protocols.transport import BEAT_LOOPS, HOT_CUES, BEAT_JUMPS
 from .protocols.prolink import Prolink
 
 RUNNING = ("playing", "looping")
@@ -336,7 +337,7 @@ def build(players, events, name, titles=None):
             match = {"model": players[n]["model"], "online": True, **d["track"]}
             if d["press"] in LOOP_BUTTONS or d["press"] in BEAT_LOOPS:
                 match["loop"] = d["loop"]
-            send_at = round(at - EXTRA_SETTLE, 2)
+            send_at = round(at - player_transport.SETTLE, 2)
             steps.append({"at": send_at, "do": "expect_player", "player": n, "match": match,
                           "within": 0.2, "required": True})
             actions.append((at, {"do": "player", "player": n, "press": d["press"], "send_at": send_at},
@@ -347,7 +348,7 @@ def build(players, events, name, titles=None):
         elif kind == "play" and d.get("press"):
             match = {"model": players[n]["model"], **d["track"], "play": False}
             actions.append((at, {"do": "player", "player": n, "press": d["press"], "only_if": match, "inferred": True,
-                                 "send_at": round(max(0.0, at - EXTRA_SETTLE), 2)}, {"play": True}, 2))
+                                 "send_at": round(max(0.0, at - player_transport.SETTLE), 2)}, {"play": True}, 2))
         elif kind == "load":
             title = named(d["source"], d["slot"], d["rbid"])
             if not loadable(d["source"], d["slot"]):
@@ -453,11 +454,12 @@ def inferred(at, n, kind, d, model):
     the player has the track, plays, and loops or not as it did: RELOOP/EXIT would start a loop where it should end one."""
     match = {"model": model, **d["track"], "play": True}
     match["loop"] = kind in ("loop_end", "loop_resize") or bool(d.get("in_loop"))
+    settle = player_transport.SETTLE
     step = {"do": "player", "player": n, "press": d["press"], "only_if": match, "inferred": True,
-            "send_at": round(max(0.0, at - EXTRA_SETTLE), 2)}
+            "send_at": round(max(0.0, at - settle), 2)}
     if d.get("beat"):       # on the player's own beat, as the press was, waited for from about a beat before
-        step["on_beat"] = {"player": n, "beat": d["beat"], "early": int(EXTRA_SETTLE * 1000)}
-        step["send_at"] = round(max(0.0, at - EXTRA_SETTLE - 0.5), 2)
+        step["on_beat"] = {"player": n, "beat": d["beat"], "early": round(settle * 1000)}
+        step["send_at"] = round(max(0.0, at - settle - 0.5), 2)
     return at, step, None if kind == "jump" else {"loop": kind != "loop_end"}, 1
 
 
