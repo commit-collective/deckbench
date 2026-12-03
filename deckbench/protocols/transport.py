@@ -38,7 +38,7 @@ NXS2_EXTRA_BUTTONS = {
     **{name: code for name, code in BEAT_JUMPS.items() if code <= 0x63},
 }
 CDJ3000_EXTRA_BUTTONS = {
-    **COMMON_EXTRA_BUTTONS, "loop-half": 0x23, "loop-double": 0x22, **BEAT_JUMPS,
+    **COMMON_EXTRA_BUTTONS, **HOT_CUE_DELETES, "loop-half": 0x23, "loop-double": 0x22, **BEAT_JUMPS,
 }
 EXTRA_COMMANDS = NXS2_EXTRA_BUTTONS.keys() | CDJ3000_EXTRA_BUTTONS.keys()
 LEGACY_BUTTONS = {**BUTTONS, **NXS2_EXTRA_BUTTONS}

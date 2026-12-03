@@ -272,7 +272,7 @@ scenario step. Load an analyzed rekordbox track first.
 | Command | On the deck |
 |---|---|
 | `hot-cue-1` through `hot-cue-8` | Recall a hot cue. With an empty slot the deck may set a cue. |
-| `hot-cue-delete-1` through `hot-cue-delete-8` | Delete a hot cue on a CDJ-2000NXS2 or XDJ-1000MK2. |
+| `hot-cue-delete-1` through `hot-cue-delete-8` | Delete a hot cue on a CDJ-2000NXS2 or XDJ-1000MK2. The CDJ-3000 also exposes these commands for testing. |
 | `beat-jump-back`, `beat-jump-forward` | Move one beat. |
 | `beat-jump-back-N`, `beat-jump-forward-N` | Move 2, 4, 8 or 16 beats. The CDJ-3000 also takes 32 and 64. Substitute the number for `N`. |
 | `beat-loop-N` | Press a beat-loop pad. Use `0.25`, `0.5`, `1`, `2`, `4`, `8`, `16` or `32`. |

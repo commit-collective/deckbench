@@ -244,7 +244,8 @@ class PlayerControl(unittest.TestCase):
         self.feed()
         self.call("arm", "1")
         self.assertIn("beat-jump-forward-64", self.net.control_devices()[0]["extra_buttons"])
-        for button, key in (("hot-cue-8", 0x4d), ("beat-loop-0.25", 0x3c), ("beat-jump-back-32", 0x64),
+        for button, key in (("hot-cue-8", 0x4d), ("hot-cue-delete-1", 0x50), ("hot-cue-delete-8", 0x57),
+                            ("beat-loop-0.25", 0x3c), ("beat-jump-back-32", 0x64),
                             ("beat-jump-forward-64", 0x67), ("loop-half", 0x23), ("loop-double", 0x22)):
             with self.subTest(button=button), patch.object(self.net.decks[3], "send") as send:
                 step = {"do": "player", "player": 2, "press": button}
@@ -254,7 +255,6 @@ class PlayerControl(unittest.TestCase):
                 self.assertEqual([p[36:40] for p in packets], [bytes((0, n, 0, 0)) for n in (1, 0, 0, 2)])
                 self.assertEqual(packets[1][40:], bytes((0, 1, 0, key, 0, 1, 0, 0)))
                 self.assertEqual(packets[2][40:], bytes((0, 1, 0, key, 0, 0, 0, 0)))
-        self.assertEqual(self.call("command", "hot-cue-delete-1")[0], 400)
 
     def test_sync_commands_use_the_documented_packet_and_stay_opt_in(self):
         self.assertEqual(self.call("command", "master")[0], 403)
