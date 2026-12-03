@@ -1694,6 +1694,7 @@ class Prolink(Protocol):
                     key, sender, source, _ = self.wave_key(device)
                     if key:
                         wanted[key] = (sender, source)
+            player_tracks = set(wanted)
             for link in list(self.decks.values()):         # a bench deck's real track: read because it was loaded
                 key, source = self.linked_key(link, devices) if link.deck.enabled else (None, None)
                 sender = self.query_sender(devices, link) if key else None
@@ -1714,10 +1715,8 @@ class Prolink(Protocol):
                             and now >= self.waves[k].get("retry_title", 0)]
             self.follow_linked(devices)
             with self.wave_lock:
-                cueless = [k for k in self.waves if k in wanted and "cues" not in self.waves[k]
+                cueless = [k for k in self.waves if k in player_tracks and "cues" not in self.waves[k]
                            and now >= self.waves[k].get("retry_cues", 0)]
-            if not todo and cueless:
-                self.read_cues(cueless[0], *wanted[cueless[0]])
             if not todo and untitled:
                 key = untitled[0]
                 sender, source = wanted[key]
@@ -1732,6 +1731,8 @@ class Prolink(Protocol):
                 self.follow_linked([d for d in self.monitor.snapshot() if d["online"]])
                 continue
             if not todo:
+                if cueless:
+                    self.read_cues(cueless[0], *wanted[cueless[0]])
                 continue
             key = todo[0]
             sender, source = wanted[key]

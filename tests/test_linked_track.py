@@ -44,7 +44,9 @@ class LinkedTrack(unittest.TestCase):
 
     def test_a_real_track_is_read_and_the_deck_plays_on_its_grid(self):
         self.world.load_track(self.deck, 57, source=2, slot=3)
-        reads, titles = self.rounds(2)
+        with patch("deckbench.waveforms.read_track_cues") as read_cues:
+            reads, titles = self.rounds(2)
+        read_cues.assert_not_called()
         self.assertEqual(reads, [(self.ip, 3, 3, 57)])        # asked as the deck itself, player 3, even with Read waveforms off
         self.assertEqual(titles, [57])
         self.assertEqual((self.deck.grid["bpm"], self.deck.grid["first"]), (125.5, 3))
