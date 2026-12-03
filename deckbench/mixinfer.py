@@ -114,6 +114,7 @@ class Follower:
         self.since = 0.0                # when its place last moved by itself: a press is not put before it
         self.offset = None              # how its bars lie on its beats
         self.analysis = None            # {"grid", "cues"} of its track
+        self.unmatched_cues = []        # landings that happened before the cue list arrived
         self.rate = 0.0
         self.press = (None, -10.0)      # the last press the bench sent, and when
 
@@ -127,6 +128,28 @@ class Follower:
     def new_track(self):
         self.reset()
         self.saved = self.analysis = self.offset = None
+        self.unmatched_cues.clear()
+
+    def learn(self, analysis):
+        self.analysis = analysis
+        if analysis.get("grid") and "cues" in analysis:
+            for lo, hi, detail, loop in self.unmatched_cues:
+                self.mark_cue(lo, hi, detail, loop)
+            self.unmatched_cues.clear()
+
+    def mark_cue(self, lo, hi, detail, loop=None):
+        cue = self.cue_at(lo, hi, loop_only=loop is not None)
+        if cue is None:
+            return
+        detail.update(press=cue["press"], cue_beat=cue["beat"])
+        if loop is not None:
+            detail["cue_loop"] = True
+            loop["start"] = cue["beat"]
+            loop["detail"]["press"] = cue["press"]
+
+    def defer_cue(self, lo, hi, detail, loop=None):
+        if not (self.analysis or {}).get("grid") or "cues" not in self.analysis:
+            self.unmatched_cues.append((lo, hi, detail, loop))
 
     def started(self, prev, st, t, prev_t, detail):
         """It began to play: from a hot cue, if one is where it is and it stood elsewhere. `detail` is its play event."""
@@ -139,10 +162,15 @@ class Follower:
         if not beat or not bpm:
             return
         self.place, self.rate = Place(beat, t), bpm / 60.0
-        if moved:
-            self.move = {"old": None, "new": self.place, "t": t, "prev_t": prev_t, "play": detail, "loop": None}
+        started_loop = None
         if st["state"] == "looping" and not resumed:
             self.begin_loop(t)
+            started_loop = self.loop
+            started_loop["again"] = True
+            started_loop["detail"]["by_start"] = True
+        if moved or started_loop is not None:
+            self.move = {"old": None, "new": self.place, "t": t, "prev_t": prev_t, "play": detail, "loop": None,
+                         "started_loop": started_loop}
 
     def follow(self, prev, st, t, prev_t):
         """Two statuses in a row of the same track, both playing."""
@@ -226,9 +254,8 @@ class Follower:
         # where it landed: its place at the earliest and at the latest it can have moved
         lo, hi = new.lo - (new.t - m["prev_t"]) * self.rate, new.hi - (new.t - m["t"]) * self.rate
         if m.get("play") is not None:
-            cue = self.cue_at(lo, hi)
-            if cue:
-                m["play"]["press"] = cue["press"]
+            self.mark_cue(lo, hi, m["play"], m["started_loop"])
+            self.defer_cue(lo, hi, m["play"], m["started_loop"])
             return
         d = new.mid - m["old"].mid
         room = (new.width + m["old"].width) / 2.0
@@ -253,21 +280,25 @@ class Follower:
         if size and not loop:
             detail["press"] = jump_name(size, d > 0)
         elif cue and (loop is None or ended is not None):
-            detail["press"] = cue["press"]
+            detail.update(press=cue["press"], cue_beat=cue["beat"])
             at = max(m["prev_t"] - 0.1, min(m["t"], new.t - (new.mid - cue["beat"]) / self.rate))
             detail.update(at=at, **self.beat_of(start - (m["t"] - at) * self.rate))
             if ended is not None:                       # the hot cue left the loop by itself
                 detail["in_loop"] = ended["by_jump"] = loop["done"] = True
-        self.add(m["t"], "jump", **detail)
+        saved = self.add(m["t"], "jump", **detail)
+        if loop is None and "press" not in saved:
+            self.defer_cue(lo, hi, saved)
 
     def jump_size(self, d, room):
         size = min(JUMPS, key=lambda s: abs(abs(d) - s))
         return size if abs(abs(d) - size) <= room and jump_name(size) in self.buttons else None
 
-    def cue_at(self, lo, hi):
+    def cue_at(self, lo, hi, loop_only=False):
         """The hot cue that a landing between two places is on: {"press", "beat", "loop"}, or None."""
         data, near = self.analysis or {}, []
         for cue in data.get("cues") or []:
+            if loop_only and not cue["loop"]:
+                continue
             beat, press = grid_beat(data.get("grid"), cue["ms"]), "hot-cue-%d" % cue["slot"]
             if beat is not None and lo - CUE_NEAR <= beat <= hi + CUE_NEAR and press in self.buttons:
                 near.append((max(lo - beat, beat - hi, 0.0), cue["slot"], {"press": press, "beat": beat, "loop": cue["loop"]}))

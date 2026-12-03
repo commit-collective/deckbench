@@ -359,6 +359,34 @@ class OnBeat(unittest.TestCase):
 
 
 class Replay(unittest.TestCase):
+    def test_unquantized_play_gives_a_required_seek_time_to_finish(self):
+        world = World()
+        release = threading.Event()
+        now = [0.0]
+        commands = []
+
+        def sleep(seconds):
+            now[0] += seconds
+            if now[0] >= 0.28:
+                release.set()
+
+        def player_action(name, params):
+            if "seek" in params:
+                self.assertTrue(release.wait(1))
+                return True, "at beat 32 after two jumps"
+            commands.append(params["press"])
+            return True, ""
+
+        world.protocol_action = player_action
+        world.player_state = lambda player: {"place": 32}
+        scenario = Scenario({"steps": [
+            {"do": "player", "player": 2, "seek": 32, "required": True},
+            {"at": 0.28, "do": "player", "player": 2, "press": "play-pause", "only_if": {"place": 32}},
+        ]})
+        results = scenario.run(world, clock=lambda: now[0], sleep=sleep)
+        self.assertEqual([ok for _, ok, _ in results], [True, True])
+        self.assertEqual(commands, ["play-pause"])
+
     def test_pending_seek_leaves_another_player_on_time_and_blocks_play(self):
         world = World()
         started, finished = threading.Event(), threading.Event()

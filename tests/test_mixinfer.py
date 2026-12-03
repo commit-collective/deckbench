@@ -176,6 +176,27 @@ class HotCues(unittest.TestCase):
                 self.assertEqual(d.stop(), ["hot-cue-3"])
                 self.assertFalse(d.steps[0]["only_if"]["play"])
 
+    def test_a_hot_loop_that_starts_playback_does_not_generate_a_second_loop(self):
+        d = Deck(2, [{"slot": 3, "ms": ms(65), "loop": True}])
+        d.pos = 65.0
+        d.set_loop(2, 65)
+        d.run(4)
+        self.assertEqual(d.stop(), ["hot-cue-3"])
+        self.assertFalse(d.steps[0]["only_if"]["play"])
+        expected = next(step["match"] for step in d.scenario["steps"]
+                        if step["do"] == "expect_player" and "track_beat" in step["match"])
+        self.assertTrue(expected["loop"])
+
+    def test_hot_cue_recovers_when_metadata_arrives_after_the_jump(self):
+        d = Deck(2, grid=False).play(0)
+        d.pos = 65.0
+        d.run(3)
+        d.s.recorder.analysis = lambda *track: {"grid": GRID, "cues": self.CUES}
+        self.assertEqual(d.stop(), ["hot-cue-3"])
+        expected = next(step["match"] for step in d.scenario["steps"]
+                        if step["do"] == "expect_player" and "track_beat" in step["match"])
+        self.assertEqual(expected["track_beat"], {"min": 65, "max": 68})
+
     def test_a_hot_cue_that_leaves_a_loop(self):
         for seed in SEEDS:
             with self.subTest(seed=seed):

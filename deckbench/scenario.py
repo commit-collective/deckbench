@@ -59,6 +59,7 @@ A recorded mix puts it after each PLAY done on a beat, to see how close the repl
 A `player` step with `seek` (a beat of the track, counted from 0) brings a stopped player there with beat jumps,
 while the scenario goes on. The player's next transport action requires a successful seek by then.
 An action at the same time as the seek can wait up to 20 seconds if it has no beat deadline.
+An untimed PLAY guarded by the seek target can also wait. The rest of the timeline moves by that wait.
 
 A `player` step can have `only_if`, a match against that player (as in `expect_player`): when it does not hold, the step
 is not done and fails, and the scenario goes on.
@@ -192,8 +193,16 @@ class Scenario:
                     if player in seeks:
                         seek, future, stop = seeks.pop(player)
                         same_time = float(seek.get("at", 0)) == float(step.get("at", 0))
-                        if future.done() or (same_time and "on_beat" not in step):
+                        guarded_play = (seek.get("required") and step.get("press") == "play-pause"
+                                        and step.get("only_if", {}).get("place") == seek["seek"])
+                        if future.done() or ((same_time or guarded_play) and "on_beat" not in step):
+                            waiting = clock()
                             ok, message = future.result()
+                            if guarded_play and ok:
+                                delay = max(0, clock() - waiting)
+                                begin += delay
+                                if delay >= 0.01:
+                                    message += " (PLAY delayed %.2f s)" % delay
                         else:
                             stop.set()
                             ok, message = False, "player %d did not reach beat %d before its next action" % (player, seek["seek"])

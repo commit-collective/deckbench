@@ -110,8 +110,8 @@ What is pressed on one of these players itself is worked out from what its statu
 `inferred`, and has an `only_if`: it is done only if the player has the track, plays, and loops or not as it did then.
 
 - A beat jump is a move of a whole number of beats that the model has a jump for.
-- A hot cue is a landing on one that the bench read with the track, so it needs Read track info and the track's
-  waveform. Hot cues are read while a mix is recorded. One set during it is not known.
+- A hot cue is a landing on one that the bench read with the track. Deckbench can match an earlier landing when it
+  reads the list later in the recording. Replay checks the reported landing.
 - A loop of 2 to 32 beats is known once it has gone round, and is made again with the beat loop of that length where it
   starts. A CDJ-3000 says its loop's length, short ones too. Half, double and RELOOP/EXIT follow, and PLAY resumes
   a paused loop. A loop that was left before it went round was not heard, and is left out.
@@ -120,7 +120,8 @@ What cannot be told stays a timed `log` step and a note: a loop of a beat or les
 to a place that is no hot cue, scratching. Pitch moves and ejects are noted too. Before the first PLAY on a
 track and after movement while stopped, a `seek` step starts up to eight seconds before PLAY. It reads where
 the deck is and sends paused beat jumps if it needs to move. It confirms the whole beat before replay presses
-PLAY. If it cannot reach that beat in time, the replay stops and reports why.
+PLAY. A PLAY without a beat deadline waits for the seek if it needs more time, and the remaining steps move by
+that wait. If the seek cannot reach the target, replay stops and reports why.
 Mixer faders and EQ are done by hand.
 
 A track's title and artist go with its load when the bench has read them (Read track info, or a player's card). When a

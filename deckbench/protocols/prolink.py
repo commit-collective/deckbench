@@ -2215,9 +2215,10 @@ class Prolink(Protocol):
         """Brings a stopped player to a beat of its track (counted from 0) with beat jumps, the longest that fit, each
         checked in its status before the next. Says how it went in the log and the events."""
         from ..mixinfer import JUMPS, place_of, seek_presses
-        end, sent = time.monotonic() + self.SEEK_LIMIT, 0
+        end, sent = time.monotonic() + self.SEEK_LIMIT, []
         keys = ("source", "slot", "rbid")
         state = self.player_state(number)
+        start = place_of(state)
         track = tuple((expected or state).get(key) for key in keys)
         previous, press = None, None
         move_by = end
@@ -2240,7 +2241,7 @@ class Prolink(Protocol):
                 why = None
             elif where == previous and now >= move_by:
                 why = "it did not move on %s: it may not take beat jumps while stopped" % press
-            elif now >= end or (sent >= 24 and where != previous):
+            elif now >= end or (len(sent) >= 24 and where != previous):
                 why = "still %d beats away" % (beat - where)
             elif where == previous:
                 self.runtime.stopping.wait(min(0.05, move_by - now))
@@ -2252,7 +2253,7 @@ class Prolink(Protocol):
                 if presses:
                     press = presses[0]
                     code, body = api("command", press)
-                    sent += 1
+                    sent.append(press)
                     if code < 300:
                         previous, move_by = where, min(end, time.monotonic() + self.SEEK_MOVE)
                         state = self.player_state(number)
@@ -2261,10 +2262,12 @@ class Prolink(Protocol):
                 else:
                     why = "no beat jump can cover the remaining distance"
             break
-        text = ("player %d is at beat %d after %d jump%s" % (number, beat, sent, "" if sent == 1 else "s") if why is None
-                else "player %d did not reach beat %d: %s" % (number, beat, why))
+        text = ("player %d is at beat %d after %d jump%s" % (number, beat, len(sent), "" if len(sent) == 1 else "s")
+                if why is None else "player %d did not reach beat %d: %s" % (number, beat, why))
+        if sent:
+            text += " (started at %s, last reported %s, sent %s)" % (start, where, ", ".join(sent))
         log(text)
-        self.world.events.add("player_seek", number=number, beat=beat, jumps=sent, ok=why is None, text=text)
+        self.world.events.add("player_seek", number=number, beat=beat, jumps=len(sent), ok=why is None, text=text)
         return why is None, text
 
     def known_track(self, source, slot, rbid):
