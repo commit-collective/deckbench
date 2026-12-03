@@ -297,7 +297,7 @@ class Follower:
         """The hot cue that a landing between two places is on: {"press", "beat", "loop"}, or None."""
         data, near = self.analysis or {}, []
         for cue in data.get("cues") or []:
-            if loop_only and not cue["loop"]:
+            if not cue["slot"] or (loop_only and not cue["loop"]):
                 continue
             beat, press = grid_beat(data.get("grid"), cue["ms"]), "hot-cue-%d" % cue["slot"]
             if beat is not None and lo - CUE_NEAR <= beat <= hi + CUE_NEAR and press in self.buttons:

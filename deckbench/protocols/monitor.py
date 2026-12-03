@@ -410,6 +410,8 @@ class Monitor:
                 d["status"] = st
         if st["track_beat"] is not None and st["state"] == "cued":
             st["stands"] = self.stands(st)
+            if d.get("cue") is None:
+                d["cue"] = st["stands"]
         mix = self.mix
         if mix is not None and not d["ours"] and not d["unit"]:
             mix.observe(d["number"], d["name"], st, now)

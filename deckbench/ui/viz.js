@@ -228,6 +228,34 @@ const Strip = (() => {
     return previous + (sample > previous ? Math.min((sample - previous) * 0.5, 0.005) : (sample - previous) * 0.02);
   };
 
+  function cueMarker(g, x, h, cue) {
+    const label = cue.temporary ? "C" : cue.slot ? String(cue.slot) : "M";
+    const ink = cue.temporary ? color("--strip-fg", "#e6e8ec") :
+      cue.loop ? color("--loop", "#b98af0") :
+      cue.slot ? color("--master", "#f0a03c") : color("--strip-muted", "#8f95a1");
+    const left = cue.slot ? x : Math.max(0, x - 12);
+    const top = cue.slot ? 0 : Math.max(0, h - 11);
+    g.fillStyle = ink;
+    g.fillRect(Math.floor(x), 0, 1, h);
+    g.fillRect(left, top, 12, 11);
+    g.font = "bold 9px ui-monospace, Menlo, Consolas, monospace";
+    g.textBaseline = "top";
+    g.fillStyle = color("--lcd-bg", "#0a0c0e");
+    g.fillText(label, left + 3, top + 1);
+  }
+
+  v.cueOffsets = (ticks, beat) => {
+    const offsets = [];
+    for (let i = 0; i < ticks.length; i++) {
+      const a = ticks[i], b = ticks[i + 1];
+      if (a.at === beat) offsets.push(a.dt);
+      else if (b && b.at - a.at <= 1.001 && a.at < beat && beat < b.at) {
+        offsets.push(a.dt + (b.dt - a.dt) * (beat - a.at) / (b.at - a.at));
+      }
+    }
+    return offsets;
+  };
+
   v.draw = (canvas, plan, options = {}) => {
     const ratio = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w || !h) return;
@@ -262,6 +290,16 @@ const Strip = (() => {
       g.fillRect(x(t.dt), 0, width, h);
     });
     g.globalAlpha = 1;
+
+    if (options.wave && options.cues) {
+      for (const cue of options.cues) {
+        const beat = options.wave.beatOf(cue.ms / 1000);
+        for (const offset of v.cueOffsets(ticks, beat)) {
+          const px = x(offset);
+          if (0 <= px && px < w) cueMarker(g, px, h, cue);
+        }
+      }
+    }
 
     if (options.wave) v.waveform(g, options.wave, ticks, x, gap, w, h, text);
 
@@ -378,7 +416,7 @@ const Strip = (() => {
   };
 
   /* The whole track, small: its loudness, the part played dimmer, and the playhead. */
-  v.drawOverview = (canvas, wave, place) => {
+  v.drawOverview = (canvas, wave, place, cues = []) => {
     const ratio = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w || !h) return;
     if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
@@ -399,6 +437,10 @@ const Strip = (() => {
       g.fillRect(px, mid - a, 1, 2 * a);
     }
     g.globalAlpha = 1;
+    for (const cue of cues) {
+      const position = cue.ms / 1000;
+      if (0 <= position && position < wave.duration) cueMarker(g, position / wave.duration * w, h, cue);
+    }
     if (at >= 0) {
       g.fillStyle = text;
       g.fillRect(Math.round(at) - 1, 0, 2, h);

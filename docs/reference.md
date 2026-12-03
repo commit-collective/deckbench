@@ -158,10 +158,16 @@ is dropped when its source leaves, or when no player has had it loaded for a min
 after a minute.
 
 Each player in the state has a small `waveform`: `key` and `state` (`ready`, `reading`, `waiting`, `failed` with a
-`reason`, `off`, or `none` with a `reason`). The data itself is only at `GET /api/player/<ip>/waveform`:
+`reason`, `off`, or `none` with a `reason`). It includes `cues` once the stored cue list has been read. Each cue
+has a `slot` (0 for a memory cue, 1 to 8 for a hot cue), `ms` and `loop`. The waveform data is at
+`GET /api/player/<ip>/waveform`:
 `overview` and `detail` as heights, a byte each from 0 to 100, in base64, `rate`, `style` (`rgb` or `blue` for each)
 and `grid` (`[ms, bar, bpm * 100]` a beat). The RGB style is asked first. A track with none, as one analysed for
 older players can be, gets the original blue style, the overview and the detail each on its own.
+
+The strip and overview mark hot cues by slot number, memory cues with **M**, and the deck's current cue with **C**
+when its position is known. Occupied hot-cue pads are highlighted. The list comes from the player that hosts the
+track's media. Deckbench asks for it again after a delete or a press on an empty pad.
 
 The card draws the detail behind the strip's beats and the overview under it, as a bench deck's waveform. Each beat
 is mapped to the track through the grid's own times, so a track whose tempo changes stays aligned. A CDJ-3000's

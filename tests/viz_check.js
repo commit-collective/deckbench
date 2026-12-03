@@ -15,6 +15,9 @@ function check(what, ok, detail) {
   if (!ok) { failures++; console.log("FAIL: " + what + (detail === undefined ? "" : " (" + JSON.stringify(detail) + ")")); }
 }
 const near = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol;
+const cueTicks = [{at: 4, dt: 0}, {at: 5, dt: 0.5}, {at: 4, dt: 1}, {at: 5, dt: 1.5}];
+check("a cue is placed between its beats on each loop pass", Strip.cueOffsets(cueTicks, 4.5).join() === "0.25,1.25");
+check("a cue is not placed across a forward jump", Strip.cueOffsets([{at: 4, dt: 0}, {at: 20, dt: 0.5}], 8).length === 0);
 
 // The device's reported bar, not its absolute track count, drives comparison lamps and grid accents.
 const shifted = {phase: [100, 9, 120], bar_phase: [100, 0, 120]};

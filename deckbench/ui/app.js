@@ -731,11 +731,14 @@ function strips() {
     if (!canvas) continue;
     const st = d.status, known = !!(st && st.track_beat != null), wave = known ? realWaveOf(d) : null;
     const {plan, place} = devicePlan(d, wave, now);
-    Strip.draw(canvas, plan, {bars: !known, wave, label: place && place.estimated ? "paused, place estimated" : ""});
+    const cues = d.waveform && d.waveform.cues || [];
+    const cue = d.cue ?? (st && st.state === "cued" ? st.stands : null);
+    const markers = wave && cue != null ? [...cues, {ms: wave.beatTime(cue) * 1000, temporary: true}] : cues;
+    Strip.draw(canvas, plan, {bars: !known, wave, cues: markers, label: place && place.estimated ? "paused, place estimated" : ""});
     const overview = card.querySelector(".overview");
     if (overview) {
       if (overview.hidden !== !wave) overview.hidden = !wave;
-      if (wave) Strip.drawOverview(overview, wave, Strip.trackPlace(d, wave, now + S.offset));
+      if (wave) Strip.drawOverview(overview, wave, Strip.trackPlace(d, wave, now + S.offset), markers);
     }
   }
 }
@@ -839,7 +842,8 @@ function buildDevice(d) {
       beatIndicators(),
       h("div", {class: "lcd", "aria-label": "Tempo"}, h("b", {}, "--"), h("span", {}, "BPM"))),
     mixer ? null : h("canvas", {class: "strip", "aria-hidden": "true"}),
-    mixer ? null : h("canvas", {class: "overview", "aria-hidden": "true", hidden: true}),
+    mixer ? null : h("canvas", {class: "overview", "aria-hidden": "true", hidden: true,
+      title: "Numbers mark hot cues. M marks a memory cue. C marks the deck cue."}),
     /* the player's own switches, as a bench deck's: pressed on the player once control is enabled, and lit from what it reports */
     /* the player's own switches, as a bench deck's: pressed on the player while player control is on (Settings), and lit
        from what it reports. A model that takes no presses has fader start's START and STOP instead */
@@ -889,6 +893,22 @@ function buildDevice(d) {
       }}, "Read track info"), buildPlayerLoad(d)));
 }
 
+function cuePad(button, command, cues, tip) {
+  const slot = /^hot-cue-(?:delete-)?([1-8])$/.exec(command);
+  if (!slot) return tip;
+  const cue = cues && cues.find((point) => point.slot === Number(slot[1]));
+  if (cue) {
+    button.dataset.cue = cue.loop ? "loop" : "point";
+    const seconds = Math.floor(cue.ms / 1000);
+    tip += " · " + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+    if (cue.loop) tip += " · saved loop";
+  } else {
+    delete button.dataset.cue;
+    if (cues) tip += " · empty";
+  }
+  return tip;
+}
+
 function renderDevices() {
   const list = devicesOf(S.state), box = $("devices");
   $("others").hidden = !list.length;
@@ -927,7 +947,8 @@ function renderDevices() {
         if (button.getAttribute("aria-pressed") !== pressed) button.setAttribute("aria-pressed", pressed);
         /* PLAY or PAUSE by what the player does: held on CUE (cue playing) its play flag is off, so it reads PLAY */
         if (button.dataset.command === "play-pause") setText(button, live && st.play ? "PAUSE" : "PLAY");
-        const tip = why || button.dataset.tip || "";
+        const tip = why || button.dataset.tip || (button.dataset.command === "cue" && d.cue != null ?
+          "CUE · near beat " + (Math.round(d.cue) + 1) : "");
         if (button.title !== tip) button.title = tip;
       }
       const loopCues = q("player-loop-cues"), extraButtons = d.extra_buttons || [];
@@ -940,13 +961,13 @@ function renderDevices() {
           button.hidden = !extraButtons.includes(command);
           button.disabled = !usable || !st || !st.rbid || st.track_type !== 1;
           button.dataset.number = d.number;
-          let tip = button.dataset.tip;
+          let tip = cuePad(button, command, d.waveform && d.waveform.cues, button.dataset.tip);
           if (command === "loop-in" || command === "loop-out") {
             const point = command === "loop-in" ? "in" : "out";
             setText(button, separateResize ? point.toUpperCase() : button.dataset.label);
             tip = separateResize ? "Mark loop " + point : tip;
-            if (button.getAttribute("aria-label") !== tip) button.setAttribute("aria-label", tip);
           }
+          if (button.getAttribute("aria-label") !== tip) button.setAttribute("aria-label", tip);
           button.title = why || (usable && button.disabled ? "Load an analyzed rekordbox track first" : tip);
         }
         row.hidden = buttons.every((button) => button.hidden);

@@ -213,7 +213,7 @@ class Cache(unittest.TestCase):
         controls.PlayerControl.setUp(self)
         self.net.auto_waves = True
 
-    def rounds(self, n, result):
+    def rounds(self, n, result, cues=()):
         reads = []
         stops = iter([False] * n + [True])
         def read(address, source, number, slot, rbid, **k):
@@ -222,6 +222,7 @@ class Cache(unittest.TestCase):
                 raise result
             return result
         with patch("deckbench.waveforms.read_track_waveforms", read), \
+             patch("deckbench.waveforms.read_track_cues", return_value=list(cues)), \
              patch.object(self.net.runtime.stopping, "wait", lambda seconds: next(stops)):
             self.net.read_waveforms()
         return reads
@@ -237,10 +238,14 @@ class Cache(unittest.TestCase):
         self.world.decks[3].enabled = True                  # a bench player 1 to 4 to ask as
         self.net.auto_info = True
         self.assertEqual(self.device()["waveform"]["state"], "waiting")
-        reads = self.rounds(3, self.data())
+        cues = [{"slot": 0, "ms": 100.0, "loop": False}, {"slot": 2, "ms": 750.0, "loop": True}]
+        reads = self.rounds(3, self.data(), cues)
         self.assertEqual(reads, [(self.ip, 3, 3, 102)])     # the source: player 2 at its address, the track it has
         self.assertEqual(self.device()["waveform"]["state"], "ready")
         self.assertNotIn("detail", self.device()["waveform"])   # the state stays small
+        self.assertEqual(self.device()["waveform"]["cues"], cues)
+        self.net.refresh_cues_after_press(self.device(), "hot-cue-delete-2")
+        self.assertNotIn("cues", self.device()["waveform"])
         code, body = self.net.waveform_asset(self.ip)
         self.assertEqual((code, body["rate"], body["grid"]), (200, 150, [[100, 1, 12000]]))
 

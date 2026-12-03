@@ -17,6 +17,7 @@ player's track title is read even when every player number from 1 to 4 is taken.
 
 - A deck with no sound file shows the waveform of its drums on its strip, on the deck's beat grid, in the demo too.
 - Cards of a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2 have hot cue recall and deletion, beat jumps, loops, Quantize and Slip.
+- The player waveform marks hot cues, memory cues and the deck cue. The card highlights occupied hot-cue pads.
 - STACK in the header, or `?view=stack`, shows every deck and player as a thin row. CARDS goes back.
 - The Phone dialog can make a link that opens on the stacked view.
 - Simulated decks have quarter- and half-beat loops, and jumps of 1, 2, 4, 8 or 16 beats.

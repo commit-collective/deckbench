@@ -1629,14 +1629,31 @@ class Prolink(Protocol):
 
     def read_cues(self, key, sender, source):
         from ..waveforms import read_track_cues
+        with self.wave_lock:
+            entry = self.waves.get(key)
+            if entry is None:
+                return
+            retry = entry.get("retry_cues")
         cues = None
         try:
             cues = read_track_cues(source["ip"], sender.address, sender.number, key[3], key[4], self.ports.query)
         except (ValueError, OSError, EOFError) as error:
-            log("hot cues of %s on %s not read: %s" % (key[4], key[0], error))
+            log("cues of %s on %s not read: %s" % (key[4], key[0], error))
         with self.wave_lock:
-            if key in self.waves:
-                self.waves[key].update({"retry_cues": time.time() + 30} if cues is None else {"cues": cues})
+            if self.waves.get(key) is entry and entry.get("retry_cues") == retry:
+                entry.update({"retry_cues": time.time() + 30} if cues is None else {"cues": cues})
+
+    def refresh_cues_after_press(self, device, button):
+        key, _, _, _ = self.wave_key(device)
+        slot = int(button.rsplit("-", 1)[1])
+        with self.wave_lock:
+            entry = self.waves.get(key)
+            if entry is None:
+                return
+            if button in transport.HOT_CUE_DELETES or not any(cue["slot"] == slot for cue in entry.get("cues", [])):
+                # Recall on an empty pad may set a cue. Wait for the player to finish before asking again.
+                entry.pop("cues", None)
+                entry["retry_cues"] = time.time() + 0.5
 
     def known_analysis(self, source, slot, rbid):
         """The grid, and the hot cues if they were read, of a track whose waveform the bench has, or None."""
@@ -1696,10 +1713,9 @@ class Prolink(Protocol):
                 untitled = [k for k in linked if k in self.waves and not self.waves[k].get("titled")
                             and now >= self.waves[k].get("retry_title", 0)]
             self.follow_linked(devices)
-            mix = self.monitor.mix                  # while a mix is recorded, the hot cues too, to know one that is pressed
             with self.wave_lock:
-                cueless = [k for k in self.waves if mix is not None and mix.recording and k in wanted
-                           and "cues" not in self.waves[k] and now >= self.waves[k].get("retry_cues", 0)]
+                cueless = [k for k in self.waves if k in wanted and "cues" not in self.waves[k]
+                           and now >= self.waves[k].get("retry_cues", 0)]
             if not todo and cueless:
                 self.read_cues(cueless[0], *wanted[cueless[0]])
             if not todo and untitled:
@@ -1758,7 +1774,8 @@ class Prolink(Protocol):
         name = ":".join(str(part) for part in key)
         with self.wave_lock:
             if key in self.waves:
-                return {"key": name, "state": "ready"}
+                entry = self.waves[key]
+                return {"key": name, "state": "ready", **({"cues": entry["cues"]} if "cues" in entry else {})}
             if key in self.wave_failed:
                 return {"key": name, "state": "failed", "reason": self.wave_failed[key][1]}
         return {"key": name, "state": "reading" if self.wave_busy == key else ("waiting" if self.auto_waves else "off")}
@@ -2000,6 +2017,8 @@ class Prolink(Protocol):
                                 self.runtime.stopping.wait, self.button_slot(device), on_press=on_press)
         except OSError as error:
             return 400, {"error": "could not send the button press: %s" % error}
+        if button in transport.HOT_CUES or button in transport.HOT_CUE_DELETES:
+            self.refresh_cues_after_press(device, button)
         self.world.events.add("player_button", deck=device["number"], ip=device["ip"], button=button)
         return 202, {"sent": True, "confirmed": False}
 

@@ -418,6 +418,12 @@ h2:first-child { margin-top: 0; }
 .deck-loop-cues, .player-loop-cues, .player-load { margin-top: 12px; }
 .deck-loop-cues > summary, .player-loop-cues > summary { cursor: pointer; }
 .player-loop-cues .seg { margin-top: 8px; }
+.player-loop-cues button[data-cue="point"] { --cue-color: var(--master); }
+.player-loop-cues button[data-cue="loop"] { --cue-color: var(--loop); }
+.player-loop-cues button[data-cue] {
+  border-color: var(--cue-color); color: var(--text);
+  background: color-mix(in srgb, var(--cue-color) 16%, var(--surface));
+}
 .player-loop-cues .row[hidden] { display: none; }
 .player-load.locked > :not(summary) { opacity: .5; }
 .player-load.locked summary { color: var(--muted); }

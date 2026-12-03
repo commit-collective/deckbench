@@ -50,6 +50,12 @@ for (const command of ["loop-in", "loop-out", "four-beat-loop", "reloop-exit", "
   assert.strictEqual(calls.pop(), "api/player/127.0.0.9/command/" + command + "?number=2");
 }
 const cue = find(switches, node => node.tag === "button" && node.children[0] === "CUE");
+const pad = {dataset: {}};
+assert.strictEqual(context.cuePad(pad, "hot-cue-8", [{slot: 8, ms: 64000, loop: true}], "Hot Cue 8"),
+  "Hot Cue 8 · 1:04 · saved loop");
+assert.strictEqual(pad.dataset.cue, "loop");
+assert.strictEqual(context.cuePad(pad, "hot-cue-8", [{slot: 0, ms: 64000}], "Hot Cue 8"), "Hot Cue 8 · empty");
+assert.strictEqual(pad.dataset.cue, undefined);
 assert(cue.attrs.onpointerdown && cue.attrs.onpointerup && cue.attrs.onkeyup, "CUE follows the finger");
 const mixer = context.buildDevice({ip: "127.0.0.33", kind: "mixer"});
 assert.strictEqual(find(mixer, node => node.attrs && node.attrs.class === "player-control"), undefined);
