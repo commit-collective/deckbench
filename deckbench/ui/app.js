@@ -876,11 +876,8 @@ function buildDevice(d) {
         h("span", {class: "lbl"}, group),
         h("div", {class: "seg", role: "group", "aria-label": group}, buttons.map(([command, label, tip]) =>
           h("button", {type: "button", disabled: true, "aria-label": tip,
-            "data-command": command, "data-label": label, "data-tip": tip, title: tip, onclick: (e) => {
-              if (group !== "Delete hot cue" || window.confirm(tip + " on player " + e.currentTarget.dataset.number + "?")) {
-                playerCommand(d, e.currentTarget, command);
-              }
-            }}, label)))))),
+            "data-command": command, "data-label": label, "data-tip": tip, title: tip,
+            onclick: (e) => playerCommand(d, e.currentTarget, command)}, label)))))),
     h("div", {class: "facts"}),
     mixer ? null : h("div", {class: "player-control", hidden: true},
       h("button", {class: "btn small player-read", onclick: (e) => {

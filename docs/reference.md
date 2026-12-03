@@ -34,10 +34,9 @@ Options (`python -m deckbench --help`):
 
 - `--decks N` or `--numbers N,N,...`: the players (default 1 to 4)
 - `--no-track-info`, `--no-waveforms`: start with Read track info by itself, or Read waveforms by itself, off.
-- `--press-settle SECONDS`: the wait between connecting to a real player and pressing its button, 0.1 s by
-  default. Most of the delay before PLAY/PAUSE or CUE takes effect. With none a CDJ-2000NXS2 setup missed CUE,
-  0.05 s worked.
   Neither setting is kept from one run to the next, so these are how to have them off from the start.
+- `--press-settle SECONDS`: the wait between connecting to a real player and pressing PLAY/PAUSE or CUE,
+  0.1 s by default. In a CDJ-2000NXS2 test, 0.05 s worked and 0 s missed CUE. Pad commands use a fixed 0.25 s wait.
 - `--observe`: announce an observer, with no simulated playback decks, beat packets or database servers.
   `--observer-number N` selects its unused identity, announced at once. Without it, the number is a free 1 to 4,
   taken after 5 seconds of listening, while track info or waveforms are read by itself, and 7 otherwise. This is an announced observer, not a silent packet capture
@@ -272,7 +271,7 @@ scenario step. Load an analyzed rekordbox track first.
 | Command | On the deck |
 |---|---|
 | `hot-cue-1` through `hot-cue-8` | Recall a hot cue. With an empty slot the deck may set a cue. |
-| `hot-cue-delete-1` through `hot-cue-delete-8` | Delete a hot cue on a CDJ-2000NXS2 or XDJ-1000MK2. The CDJ-3000 also exposes these commands for testing. |
+| `hot-cue-delete-1` through `hot-cue-delete-8` | Delete a hot cue on a CDJ-2000NXS2, XDJ-1000MK2 or CDJ-3000. The card sends the command when you press the pad. |
 | `beat-jump-back`, `beat-jump-forward` | Move one beat. |
 | `beat-jump-back-N`, `beat-jump-forward-N` | Move 2, 4, 8 or 16 beats. The CDJ-3000 also takes 32 and 64. Substitute the number for `N`. |
 | `beat-loop-N` | Press a beat-loop pad. Use `0.25`, `0.5`, `1`, `2`, `4`, `8`, `16` or `32`. |

@@ -11,7 +11,7 @@ const context = vm.createContext({
   act: url => calls.push(url),
   api: url => { calls.push(url); return Promise.resolve({}); }, toast: () => {},
   buildPlayerLoad: () => null,
-  window: {confirm: () => true},
+  window: {confirm: () => assert.fail("Player buttons must send their commands without a confirmation")},
 });
 const script = fs.readFileSync(path.join(__dirname, "..", "deckbench", "ui", "app.js"), "utf8");
 const buttons = script.slice(script.indexOf("const LOOPS"), script.indexOf("/* The moves"));
