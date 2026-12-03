@@ -28,10 +28,10 @@ player's track title is read even when every player number from 1 to 4 is taken.
 - A recording keeps the pads pressed from Deckbench, and works out the beat jumps, hot cues and loops pressed on the
   three models. What it cannot replay is noted at its time.
 - `player` steps can press the pads of the three models.
-- A replay takes a player to where it started playing with beat jumps, a `seek` step, before its PLAY.
+- A replay uses paused beat jumps to reach the recorded starting beat before PLAY and reports if it cannot get there.
 - `only_if` makes a `player` step depend on the player's state.
 - `on_beat` makes a step wait for a beat of a deck, a player or the tempo master.
-- A failed expectation marked `required` ends the scenario.
+- An expectation or player action marked `required` ends the scenario if it fails.
 - `phase_to` in an expectation says how far a player's beats are from another's.
 - RUN first checks the players, Player control and the tracks a scenario needs, and lists what is not ready.
 

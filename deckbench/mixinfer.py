@@ -42,7 +42,8 @@ def place_of(st):
     it stands on. None if it does not count beats."""
     if st.get("stands") is not None:
         return int(st["stands"])
-    return st["track_beat"] - 1 if st.get("track_beat") else None
+    beat = st.get("track_beat")
+    return max(0, beat - 1) if beat is not None else None
 
 
 def seek_presses(distance, buttons):
@@ -116,10 +117,11 @@ class Follower:
         self.rate = 0.0
         self.press = (None, -10.0)      # the last press the bench sent, and when
 
-    def reset(self, t=0.0):
+    def reset(self, t=0.0, keep_loop=False):
         """Not playing on (stopped, another track, no beat count): what was being worked out is taken as it is."""
         self.settle()
-        self.end_loop()
+        if not keep_loop:
+            self.end_loop()
         self.place, self.since = None, t
 
     def new_track(self):
@@ -128,15 +130,18 @@ class Follower:
 
     def started(self, prev, st, t, prev_t, detail):
         """It began to play: from a hot cue, if one is where it is and it stood elsewhere. `detail` is its play event."""
-        self.reset(t)
         beat, bpm = st.get("track_beat"), st.get("bpm")
+        was = prev.get("track_beat")
+        moved = beat and was is not None and abs(beat - was) > 2
+        resumed = (self.loop is not None and prev["state"] == "paused" and st["state"] == "looping"
+                   and not moved and prev.get("loop_ms") == st.get("loop_ms"))
+        self.reset(t, keep_loop=resumed)
         if not beat or not bpm:
             return
         self.place, self.rate = Place(beat, t), bpm / 60.0
-        was = prev.get("track_beat")
-        if was is not None and abs(beat - was) > 2:
+        if moved:
             self.move = {"old": None, "new": self.place, "t": t, "prev_t": prev_t, "play": detail, "loop": None}
-        if st["state"] == "looping":
+        if st["state"] == "looping" and not resumed:
             self.begin_loop(t)
 
     def follow(self, prev, st, t, prev_t):

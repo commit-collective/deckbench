@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Recording a mix of real players as a scenario that plays it again on them."""
+import threading
 import unittest
 
 from deckbench.core import Deck, World
@@ -113,9 +114,11 @@ class Recording(unittest.TestCase):
         Scenario(scenario)                                           # a scenario the bench takes
         self.assertEqual(actions(scenario), [
             (0.5, 1, "load 2476"),
+            (5.2, 1, "seek 0"),
             (11.0, 1, "master"),
             (13.2, 1, "play-pause"),
             (17.2, 2, "load 205"),
+            (17.5, 2, "seek 0"),
             (20.2, 2, "sync-on"),
             (20.26, 2, "play-pause"),                               # half a bar early, to wait for its beat
             (23.2, 2, "master"),
@@ -216,6 +219,20 @@ class Recording(unittest.TestCase):
         self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "seek 64", "play-pause"])
         self.assertNotIn("notes", scenario)
 
+    def test_the_first_play_keeps_its_target_when_recording_begins_on_that_cue(self):
+        s = Session()
+        player = Player(4, b"CDJ-3000")
+        player.track, player.state, player.beat = (2, 3, 881), "cued", 25
+        s.hear(player)
+        s.wait(1, player)
+        player.state = "playing"
+        s.hear(player)
+        scenario = s.recorder.stop()
+        Scenario(scenario)
+        self.assertEqual([action for _, _, action in actions(scenario)], ["load 881", "seek 24", "play-pause"])
+        play = next(step for step in scenario["steps"] if step.get("press") == "play-pause")
+        self.assertEqual(play["only_if"], {"source": 2, "slot": 3, "rbid": 881, "play": False, "place": 24})
+
     def test_a_capture_gives_the_same_scenario(self):
         one = Player(2)
         one.ip = "169.254.1.2"
@@ -234,8 +251,8 @@ class Recording(unittest.TestCase):
             keep()
         scenario = from_capture(packets, "from a capture")
         self.assertEqual(scenario["name"], "from a capture")
-        self.assertEqual([(x["player"], x.get("press") or x.get("load")) for x in scenario["steps"] if x["do"] == "player"],
-                         [(2, 99), (2, "play-pause")])
+        self.assertEqual([(player, action) for _, player, action in actions(scenario)],
+                         [(2, "load 99"), (2, "seek 0"), (2, "play-pause")])
 
 
 class Limits(unittest.TestCase):
@@ -340,6 +357,41 @@ class OnBeat(unittest.TestCase):
 
 
 class Replay(unittest.TestCase):
+    def test_pending_seek_leaves_another_player_on_time_and_blocks_play(self):
+        world = World()
+        started, finished = threading.Event(), threading.Event()
+        sent = []
+
+        def player_action(name, params):
+            if "seek" in params:
+                started.set()
+                while not params["_cancel"]():
+                    finished.wait(0.005)
+                finished.set()
+                return False, "seek cancelled"
+            self.assertTrue(started.wait(1))
+            sent.append(params["player"])
+            return True, ""
+
+        world.protocol_action = player_action
+        now = [0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        scenario = Scenario({"steps": [
+            {"do": "player", "player": 4, "seek": 24, "required": True},
+            {"do": "player", "player": 2, "press": "play-pause"},
+            {"at": 1, "do": "player", "player": 4, "press": "play-pause"},
+        ]})
+        results = scenario.run(world, clock=lambda: now[0], sleep=sleep)
+        self.assertEqual(sent, [2])
+        self.assertTrue(finished.is_set())
+        seek, ok, reason = results[-1]
+        self.assertEqual(seek["seek"], 24)
+        self.assertFalse(ok)
+        self.assertIn("did not reach beat 24", reason)
+
     def test_titles_and_the_on_air_changes_go_with_the_recording(self):
         s = Session()
         s.recorder.titles = lambda source, slot, rbid: {"title": "Night Drive", "artist": "Someone"} if rbid == 205 else None

@@ -46,7 +46,7 @@ from the start), `do`, and what the action needs. `deck` is the player number.
 | `unit` (`press` or `send`) | press a control of the device under test through an adapter, or send it a raw line |
 | `mixer` (`on`, `master`, `channel` with `fader`, `fader_start` or `command`) | the simulated mixer: switch it on, put its master level up or down, move a channel's fader (0 to 100), turn its fader start on, or tell its player to `start` or `stop` (see [mixer.md](mixer.md)) |
 
-| `player` (`player`, then `press` or `load`) | a real player on the network, by its number, with Player control on in Settings: `press` one of its buttons (`play-pause`, `cue`, `sync-on`, `sync-off`, `master`, or `start` and `stop` for fader start), `cue` with `hold` (seconds) to keep CUE down that long, or `load` a track by its rekordbox id from `source` (the player whose media has it, the player itself by default) and `slot` (`usb` by default, or `sd`) |
+| `player` (`player`, then `press`, `load` or `seek`) | a real player on the network, by its number, with Player control on in Settings: `press` one of its buttons (`play-pause`, `cue`, `sync-on`, `sync-off`, `master`, or `start` and `stop` for fader start), `cue` with `hold` (seconds) to keep CUE down that long, `load` a track by its rekordbox id from `source` (the player whose media has it, the player itself by default) and `slot` (`usb` by default, or `sd`), or `seek` to a beat of the track, counted from 0 |
 | `expect_player` (`player`, `match`, `within`, `for`) | what that player says of itself: `play`, `sync`, `master`, `on_air`, `state`, `loop`, `bpm`, `pitch`, `bar`, `rbid`, `online`... (`within` is 5 by default) |
 
 `load` can also take `source` (the player whose database the track is in) and `slot`.
@@ -113,13 +113,14 @@ What is pressed on one of these players itself is worked out from what its statu
 - A hot cue is a landing on one that the bench read with the track, so it needs Read track info and the track's
   waveform. Hot cues are read while a mix is recorded. One set during it is not known.
 - A loop of 2 to 32 beats is known once it has gone round, and is made again with the beat loop of that length where it
-  starts. A CDJ-3000 says its loop's length, short ones too. Half, double and RELOOP/EXIT follow. A loop that was left
-  before it went round was not heard, and is left out.
+  starts. A CDJ-3000 says its loop's length, short ones too. Half, double and RELOOP/EXIT follow, and PLAY resumes
+  a paused loop. A loop that was left before it went round was not heard, and is left out.
 
 What cannot be told stays a timed `log` step and a note: a loop of a beat or less on the older players, a search, a jump
-to a place that is no hot cue, scratching. Pitch moves and ejects are noted too. A player that started from somewhere else than where its track loaded (moved there while stopped, or already playing
-when the recording began) is taken there first with beat jumps, a `seek` step sent while it waits, up to 8 seconds
-before its PLAY. That needs a model with beat jumps, and one that takes them while stopped. It lands on a whole beat.
+to a place that is no hot cue, scratching. Pitch moves and ejects are noted too. Before the first PLAY on a
+track and after movement while stopped, a `seek` step starts up to eight seconds before PLAY. It reads where
+the deck is and sends paused beat jumps if it needs to move. It confirms the whole beat before replay presses
+PLAY. If it cannot reach that beat in time, the replay stops and reports why.
 Mixer faders and EQ are done by hand.
 
 A track's title and artist go with its load when the bench has read them (Read track info, or a player's card). When a
