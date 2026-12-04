@@ -18,7 +18,7 @@
   </div>
   <div class="chips" id="chips" aria-label="Status"></div>
   <div class="actions">
-    <button class="btn small" id="sound" aria-pressed="false" title="Listen here: play each deck's beat in this browser (not what a unit hears, which is the sound port). With a mixer on, only the decks on air are heard">Listen</button>
+    <button class="btn small" id="sound" aria-pressed="false" title="Listen here: the bench's sound as its sound port serves it, or the page's own drums when it has none">Listen</button><span class="chip" id="soundsource" hidden></span>
     <button class="btn small" id="changebench" hidden></button>
     <button class="btn small" id="phone" hidden aria-pressed="false" title="Open this bench on a phone: a QR code to scan, for phones on this network">Phone</button>
     <button class="btn small" id="allon" title="Switch every deck on (except one that has the unit's number)">All on</button>
@@ -247,6 +247,7 @@
 </div>
 <div id="toasts" role="status" aria-live="polite"></div>
 <script src="transport.js"></script>
+<script src="voices.js"></script>
 <script src="sound.js"></script>
 <script src="viz.js"></script>
 <script src="app.js"></script>

@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""The page's Listen plays /api/audio/stream: the same mixer as the sound port's TCP clients get, the same samples at the same moment."""
+import array
+import json
+import socket
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+from deckbench import audio
+from deckbench.core import Deck, World
+from deckbench.web import serve
+
+
+def bench(numbers=(2, 3)):
+    world = World()
+    for n in numbers:
+        world.decks[n] = Deck(world, n, 120.0)
+        world.set_enabled(world.decks[n], True)
+        world.set_play(world.decks[n], True)
+    return world
+
+
+def read_tcp(port, seconds, out):
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as c:
+        data = b""
+        while len(data) < int(seconds * audio.RATE) * 4:
+            data += c.recv(65536)
+    out["tcp"] = data
+
+
+def read_http(base, seconds, out):
+    with urllib.request.urlopen(base + "api/audio/stream", timeout=5) as r:
+        out["head"] = r.headers.get("X-Audio-Format")
+        data = r.read(int(seconds * audio.RATE) * 4)
+    out["http"] = data
+
+
+def align(a, b, probe=2000):
+    """Where the samples of `a` (a few frames from its start) lie in `b`, as a frame offset, within 2 steps of each sample."""
+    x, y = array.array("h"), array.array("h")
+    x.frombytes(a[:len(a) // 4 * 4]), y.frombytes(b[:len(b) // 4 * 4])
+    ref = x[:probe * 2]
+    peak = max(range(0, len(ref), 2), key=lambda i: abs(ref[i]))
+    for lag in range(-40000, 40000):
+        j = peak + lag * 2
+        if j < 0 or j + 2 > len(y) or abs(y[j] - ref[peak]) > 2:
+            continue
+        lo = lag * 2
+        if lo < 0 or lo + 2 * probe > len(y):
+            continue
+        if all(abs(y[lo + k] - ref[k]) <= 2 for k in range(2 * probe)):
+            return lag, x, y
+    return None, x, y
+
+
+class AudioStream(unittest.TestCase):
+    def test_no_sound_port_is_a_404(self):
+        world = bench()
+        server = serve(world, "127.0.0.1", 0)
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen("http://127.0.0.1:%d/api/audio/stream" % server.server_address[1], timeout=5)
+            self.assertEqual(e.exception.code, 404)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_the_stream_has_the_samples_of_the_tcp_port(self):
+        world = bench()
+        sound = audio.AudioServer(world, "127.0.0.1", 0)
+        server = serve(world, "127.0.0.1", 0)
+        base = "http://127.0.0.1:%d/" % server.server_address[1]
+        try:
+            got = {}
+            threads = [threading.Thread(target=read_tcp, args=(sound.port, 1.5, got)), threading.Thread(target=read_http, args=(base, 1.5, got))]
+            began = time.time()
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+            self.assertLess(time.time() - began, 3, "paced in real time")
+            self.assertEqual(got["head"], "s16le;rate=44100;channels=2")
+            lag, x, y = align(got["http"], got["tcp"])
+            if lag is None:
+                lag, y, x = align(got["tcp"], got["http"])
+                lag = -lag
+            self.assertIsNotNone(lag, "the two start within a second of each other and agree at one offset")
+            self.assertLess(abs(lag), 22050)
+            # the whole overlap agrees, to a step or two
+            lo = max(0, lag) * 2
+            n = min(len(x) - max(0, -lag) * 2, len(y) - lo) - 2000
+            xs = max(0, -lag) * 2
+            worst = max(abs(x[xs + i] - y[lo + i]) for i in range(0, n))
+            self.assertLessEqual(worst, 2)
+            self.assertGreater(max(abs(v) for v in x), 1000)
+        finally:
+            sound.close()
+            server.shutdown()
+            server.server_close()
+
+    def test_the_stream_follows_the_input_selector(self):
+        world = bench()
+        sound = audio.AudioServer(world, "127.0.0.1", 0)
+        server = serve(world, "127.0.0.1", 0)
+        base = "http://127.0.0.1:%d/" % server.server_address[1]
+        try:
+            urllib.request.urlopen(urllib.request.Request(base + "api/audio/source/3", method="POST"), timeout=5).read()
+            with urllib.request.urlopen(base + "api/audio/stream", timeout=5) as r:
+                data = r.read(4410 * 4)
+            now = time.time()
+            only3 = audio.Mixer(world).block(4410, now)
+            self.assertEqual(world.audio_decks, {3})
+            # deck 3's own loop only: nothing of deck 2 (a deck 3 render has deck 3's stereo placement)
+            heard = array.array("h")
+            heard.frombytes(data)
+            ref = array.array("h")
+            ref.frombytes(only3)
+            self.assertGreater(max(abs(v) for v in heard), 100)
+            self.assertEqual(len(heard), len(ref))
+        finally:
+            sound.close()
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

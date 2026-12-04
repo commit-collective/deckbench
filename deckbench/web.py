@@ -28,6 +28,8 @@
     GET  /api/events?since=<n>       what the device under test did, from the n-th event on (see events.py)
     POST /api/events/clear           forget them
     GET  /api/examples               the scenarios that come with the bench: [{file, group, name, text}]
+    GET  /api/audio/stream           what the sound port serves, as raw stereo 16-bit 44.1 kHz in a plain response that does not end (404 with no
+                                     sound port): the page's Listen button plays it
     GET  /api/stream                 the same as server-sent events: `state` (when the decks change, and every second),
                                      `event` (each event of the device under test), `scenario` (how far it is)
     POST /api/mixer/on/<0|1>          the simulated mixer on or off (also master/<0|1>)
@@ -84,7 +86,7 @@ import socket
 import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .audio import AudioError
+from .audio import AudioError, paced_blocks
 from . import uploads as upload_store
 from .core import log
 from .journal import Journal
@@ -276,6 +278,26 @@ def serve(world, host="127.0.0.1", port=8750, allow_origins=(), token=None, trac
             except (OSError, ValueError):
                 pass
 
+        def audio_stream(self):
+            """What the sound port serves, for the page: the same mixer's blocks as raw stereo 16-bit 44.1 kHz, until the page
+            goes away. 404 when the bench runs no sound port."""
+            mixer = getattr(world, "audio_mixer", None)
+            if mixer is None:
+                self.send(404, encode_json({"error": "the bench runs no sound port (--audio-port)"}))
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Audio-Format", "s16le;rate=44100;channels=2")
+            self.cors()
+            self.end_headers()
+            try:
+                for block in paced_blocks(mixer, lambda: self.server.closed):
+                    self.wfile.write(block)
+                    self.wfile.flush()
+            except (OSError, ValueError):
+                pass
+
         def do_GET(self):
             path = self.path.split("?")[0]
             if path.startswith("/api/") and not self.guard():
@@ -286,6 +308,8 @@ def serve(world, host="127.0.0.1", port=8750, allow_origins=(), token=None, trac
                 name = "index.html" if path == "/" else path[1:]
                 with open(os.path.join(UI, name), "rb") as f:
                     self.send(200, f.read(), KINDS.get(os.path.splitext(name)[1], "application/octet-stream"))
+            elif path == "/api/audio/stream":
+                self.audio_stream()
             elif path == "/api/state":
                 self.send(200, encode_json(world.snapshot()))
             elif path == "/api/network":

@@ -114,7 +114,7 @@ class AudioSource(unittest.TestCase):
         a = array.array("h")
         a.frombytes(block)
         v = voice(deck.number, deck.position(now), deck.tempo(), 4096)
-        return sum(abs(int(x * 32767) - y) for x, y in zip(v, a[0::2]))
+        return sum(abs(int(x * 32767) - y) for x, y in zip(v[0], a[0::2])) + sum(abs(int(x * 32767) - y) for x, y in zip(v[1], a[1::2]))
 
     def test_only_the_chosen_deck_is_heard_and_all_again(self):
         world, mixer, now, voice = self.two_playing()

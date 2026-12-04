@@ -6,7 +6,7 @@ const vm = require("vm");
 
 const sandbox = {window: {}, document: {}, setInterval, clearInterval, Math, Number, Array, Object, Date, console, String, Set, Map};
 vm.createContext(sandbox);
-for (const file of ["sound.js", "viz.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "deckbench", "ui", file), "utf8"), sandbox);
+for (const file of ["voices.js", "sound.js", "viz.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "deckbench", "ui", file), "utf8"), sandbox);
 vm.runInContext("globalThis.Strip = Strip;", sandbox);
 const Strip = sandbox.Strip;
 

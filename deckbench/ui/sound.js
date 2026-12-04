@@ -73,6 +73,11 @@ const Sound = (() => {
   };
 
   /* -- the voices -- */
+  /* The drums are described in VOICES (voices.js), which the bench's sound port reads too (audio.py, drums.py), so that what the
+   * page plays and what the port serves are one sound. A voice is a list of parts. A part sounds on the beat or half a beat after it
+   * (`when`), on the beats of the bar it lists (`beats`, all by default), as a tone, noise or a kick. */
+  const V = () => VOICES;
+
   function noise(ctx) {
     if (!s.noiseBuffer) {
       const length = Math.floor(ctx.sampleRate * 0.3), buffer = ctx.createBuffer(1, length, ctx.sampleRate), data = buffer.getChannelData(0);
@@ -85,41 +90,21 @@ const Sound = (() => {
   }
 
   function envelope(ctx, out, at, peak, length) {
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, at);
-    g.gain.exponentialRampToValueAtTime(peak, at + 0.004);
-    g.gain.exponentialRampToValueAtTime(0.0001, at + length);
+    const g = ctx.createGain(), e = V().envelope;
+    g.gain.setValueAtTime(e.floor, at);
+    g.gain.exponentialRampToValueAtTime(peak, at + e.attack);
+    g.gain.exponentialRampToValueAtTime(e.floor, at + length);
     g.connect(out);
     return g;
   }
 
-  function kick(ctx, out, at) {
-    const o = ctx.createOscillator();
-    o.frequency.setValueAtTime(150, at);
-    o.frequency.exponentialRampToValueAtTime(45, at + 0.12);
-    o.connect(envelope(ctx, out, at, 0.9, 0.22));
+  function kick(ctx, out, at, p) {
+    const o = ctx.createOscillator(), k = V().kick;
+    o.frequency.setValueAtTime(k.from, at);
+    o.frequency.exponentialRampToValueAtTime(k.to, at + k.sweep);
+    o.connect(envelope(ctx, out, at, k.peak, k.length));
     o.start(at);
-    o.stop(at + 0.25);
-  }
-
-  function snare(ctx, out, at) {
-    const n = noise(ctx), f = ctx.createBiquadFilter();
-    f.type = "bandpass";
-    f.frequency.value = 1800;
-    n.connect(f);
-    f.connect(envelope(ctx, out, at, 0.45, 0.14));
-    n.start(at);
-    n.stop(at + 0.16);
-  }
-
-  function hat(ctx, out, at) {
-    const n = noise(ctx), f = ctx.createBiquadFilter();
-    f.type = "highpass";
-    f.frequency.value = 7000;
-    n.connect(f);
-    f.connect(envelope(ctx, out, at, 0.16, 0.04));
-    n.start(at);
-    n.stop(at + 0.06);
+    o.stop(at + k.stop);
   }
 
   function tone(ctx, out, at, type, freq, peak, length, filter) {
@@ -136,37 +121,30 @@ const Sound = (() => {
     }
     node.connect(envelope(ctx, out, at, peak, length));
     o.start(at);
-    o.stop(at + length + 0.03);
+    o.stop(at + length + V().tone_tail);
   }
 
-  /* A voice for each deck, so that they can be told apart, and a note for each beat of the bar so that the bar can be heard:
-   *   1 a bass: a sine that walks A1 A1 E2 D2
-   *   2 drums: a kick on 1 and 3, a snare on 2 and 4, a hat between
-   *   3 keys: a triangle that climbs A3 C4 E4 G4, and an octave above between
-   *   4 percussion: a wood block, higher on the 1, and a shaker between
-   * Decks 5 and 6 take the voices of 1 and 2. */
-  s.voices = [
-    (ctx, out, beat, at) => tone(ctx, out, at, "sine", [55, 55, 82.4, 73.4][beat - 1], 0.95, 0.3, 400),
-    (ctx, out, beat, at, half) => {
-      if (beat === 1 || beat === 3) kick(ctx, out, at); else snare(ctx, out, at);
-      hat(ctx, out, at + half);
-    },
-    (ctx, out, beat, at, half) => {
-      const f = [220, 261.6, 329.6, 392][beat - 1];
-      tone(ctx, out, at, "triangle", f, 0.32, 0.22, 2400);
-      tone(ctx, out, at + half, "triangle", f * 2, 0.1, 0.1, 3000);
-    },
-    (ctx, out, beat, at, half) => {
-      tone(ctx, out, at, "square", beat === 1 ? 1320 : 880, 0.16, 0.05, 3500);
-      const n = noise(ctx), f = ctx.createBiquadFilter();
-      f.type = "highpass";
-      f.frequency.value = 9000;
-      n.connect(f);
-      f.connect(envelope(ctx, out, at + half, 0.14, 0.05));
-      n.start(at + half);
-      n.stop(at + half + 0.07);
-    },
-  ];
+  function hiss(ctx, out, at, p) {
+    const n = noise(ctx), f = ctx.createBiquadFilter();
+    f.type = p.highpass ? "highpass" : "bandpass";
+    f.frequency.value = p.highpass || p.bandpass;
+    n.connect(f);
+    f.connect(envelope(ctx, out, at, p.peak, p.length));
+    n.start(at);
+    n.stop(at + p.stop);
+  }
+
+  function part(ctx, out, p, beat, at, half) {
+    if (p.beats && !p.beats.includes(beat)) return;
+    const when = at + (p.when === "half" ? half : 0);
+    if (p.kind === "kick") kick(ctx, out, when, p);
+    else if (p.kind === "noise") hiss(ctx, out, when, p);
+    else tone(ctx, out, when, p.wave, p.freq[beat - 1] * (p.mul || 1), p.peak, p.length, p.lowpass);
+  }
+
+  /* A voice for each deck, so that they can be told apart (decks 5 and 6 take the voices of 1 and 2), with a note for each beat of the
+   * bar so that the bar can be heard. See voices.js for what each is. */
+  s.voices = VOICES.voices.map((parts) => (ctx, out, beat, at, half) => { for (const p of parts) part(ctx, out, p, beat, at, half); });
 
   /* the metronome's click, in the middle, higher on the first beat of the bar */
   function click(at, beat) {
@@ -176,9 +154,9 @@ const Sound = (() => {
 
   /* A beat of a deck, in its voice. Each deck has its own place in the stereo field. */
   function play(deck, number, beat, at, half) {
-    const ctx = s.ctx, pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    const ctx = s.ctx, pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null, p = V().pan;
     const out = pan || s.master;
-    if (pan) { pan.pan.value = Math.max(-0.8, Math.min(0.8, (number - 2.5) * 0.4)); pan.connect(s.master); }
+    if (pan) { pan.pan.value = Math.max(-p.limit, Math.min(p.limit, (number - p.centre) * p.spread)); pan.connect(s.master); }
     s.voices[(Math.max(1, number) - 1) % s.voices.length](ctx, out, beat, at, half);
     s.played++;
   }
@@ -254,9 +232,103 @@ const Sound = (() => {
     s.files[key] = {sig, node, gain, pan, file, loop: !!plan.loop, from: Math.min(from, buffer.duration), at, rate: plan.rate};
   }
 
+  /* The bench's own sound (its sound port, api/audio/stream): raw stereo 16-bit 44.1 kHz in a response that does not end. Each piece
+   * that arrives becomes an AudioBuffer, scheduled right after the one before. JITTER seconds are kept ahead of the audio clock,
+   * so a late piece does not leave a gap. When the stream falls behind the clock (a stall) it starts again from JITTER ahead.
+   * When it runs far ahead (a burst after a stall) the pieces over MAXAHEAD are dropped, so the delay does not grow. */
+  const RATE = 44100, JITTER = 0.12, MAXAHEAD = 0.35, PIECE = 1764;       /* 40 ms of frames */
+
+  s.source = "page";                                  /* what Listen plays: "bench" (the bench's sound) or "page" (the page's own drums) */
+  s.note = "";                                        /* why it is the page's, when the bench has a sound but the page could not play it */
+  s.stream = null;
+  s.streamed = 0;                                     /* pieces played, for a check */
+
+  s.canStream = (state) => !!(state && state.bench && state.bench.audio_stream) &&
+    !(typeof transport !== "undefined" && transport.demo) && typeof fetch === "function" && typeof AbortController === "function";
+
+  /* Plays the bytes of one piece (an Int16 interleaved pair per frame) at `at` on the audio clock. */
+  s.playPcm = (bytes, at) => {
+    const frames = bytes.length >> 2, view = new DataView(bytes.buffer, bytes.byteOffset, frames * 4);
+    const buffer = s.ctx.createBuffer(2, frames, RATE), left = buffer.getChannelData(0), right = buffer.getChannelData(1);
+    for (let i = 0; i < frames; i++) {
+      left[i] = view.getInt16(i * 4, true) / 32768;
+      right[i] = view.getInt16(i * 4 + 2, true) / 32768;
+    }
+    const node = s.ctx.createBufferSource();
+    node.buffer = buffer;
+    node.connect(s.master);
+    node.start(at);
+    return frames / RATE;
+  };
+
+  async function runStream(st) {
+    const response = await transport.fetch("api/audio/stream", {signal: st.abort.signal});
+    if (!response.ok || !response.body || !response.body.getReader) throw new Error("the bench's sound did not come (" + response.status + ")");
+    const reader = response.body.getReader();
+    let rest = new Uint8Array(0), next = 0;
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) throw new Error("the bench's sound stopped");
+      if (!value || !value.length) continue;
+      const all = new Uint8Array(rest.length + value.length);
+      all.set(rest);
+      all.set(value, rest.length);
+      let at = 0;
+      for (; all.length - at >= PIECE * 4; at += PIECE * 4) {
+        const now = s.ctx.currentTime;
+        if (next < now + 0.01) next = now + JITTER;                    /* the start, or a gap: start again, with the jitter buffer full */
+        if (next - now > MAXAHEAD) continue;                           /* too far ahead: drop this piece */
+        next += s.playPcm(all.subarray(at, at + PIECE * 4), next);
+        s.streamed++;
+      }
+      rest = all.slice(at);
+      st.failures = 0;
+    }
+  }
+
+  /* Starts the bench's sound. Resolves to whether it plays. When it cannot (no streaming in this browser, the bench stopped
+   * serving it), the page's drums are used, and s.note says why. */
+  function startStream() {
+    const st = {abort: new AbortController(), failures: 0};
+    s.stream = st;
+    s.source = "bench";
+    s.note = "";
+    (async () => {
+      let delay = 500;
+      while (s.stream === st) {
+        try { await runStream(st); } catch (e) {
+          if (s.stream !== st) return;
+          if (++st.failures > 3) {                                    /* gave up: the page's drums */
+            s.source = "page";
+            s.note = "The bench's sound is not coming (" + e.message + "): playing the page's own drums.";
+            s.stream = null;
+            s.last = {};
+            return;
+          }
+          await new Promise((r) => setTimeout(r, delay));
+          delay *= 2;
+        }
+      }
+    })();
+  }
+
   function tick() {
     const state = typeof S !== "undefined" ? S.state : null;
     if (!state || !s.ctx || s.ctx.state !== "running") return;
+    if (s.stream) {                                       /* the bench's sound plays: only the metronome is the page's */
+      const master = s.metronome ? s.masterBeats(state) : null;
+      if (master) {
+        const now = Date.now() / 1000, clock = s.ctx.currentTime - now, seen = s.last.metronome;
+        const sig = master.phase.join(",");
+        if (!seen || seen.sig !== sig) s.last.metronome = {sig, k: Math.floor(master.phase[1] + (now + S.offset - master.phase[0]) * master.phase[2] / 60)};
+        for (const b of s.beats(master, now, now + LOOKAHEAD, S.offset)) {
+          if (b.k <= s.last.metronome.k) continue;
+          s.last.metronome.k = b.k;
+          click(Math.max(s.ctx.currentTime, b.time + clock), b.beat);
+        }
+      }
+      return;
+    }
     const now = Date.now() / 1000, offset = S.offset;
     const clock = s.ctx.currentTime - now;      /* the page's clock to the audio clock */
     const heard = s.sources(state), keys = new Set(heard.map((x) => x.key).concat("metronome"));
@@ -299,6 +371,7 @@ const Sound = (() => {
     if (s.on) {
       s.on = false;
       clearInterval(s.timer);
+      if (s.stream) { s.stream.abort.abort(); s.stream = null; }
       s.last = {};
       for (const key of Object.keys(s.files)) stopFile(key);
       return false;
@@ -315,6 +388,13 @@ const Sound = (() => {
     if (s.ctx.state !== "running") throw new Error("Audio is suspended. Tap Listen again to enable browser sound.");
     s.on = true;
     s.last = {};
+    const state = typeof S !== "undefined" ? S.state : null;
+    s.source = "page";
+    s.note = "";
+    if (s.canStream(state)) {
+      if (window.ReadableStream && window.Response && "body" in Response.prototype) startStream();
+      else s.note = "This browser cannot stream the bench's sound: playing the page's own drums.";
+    }
     s.timer = setInterval(tick, 25);
     return true;
   };

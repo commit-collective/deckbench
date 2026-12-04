@@ -120,6 +120,7 @@ class World:
         self.info = {}                       # how the bench was started (strict, sound...), for the page to say
         self.adapters = []                   # what the device under test shows beyond the network (adapters/)
         self.audio_decks = None              # the decks the sound port plays (a set of numbers), None: all of them (see set_audio_source)
+        self.audio_mixer = None              # the sound port's mixer, once there is one (the page's Listen streams it)
 
     # -- the device under test --
     def unit_state(self):

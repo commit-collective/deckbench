@@ -1,15 +1,13 @@
 # The decks' sound
 
-Each playing deck is a drum loop in time with it: a kick on every beat, a hat between the beats and a higher tick on the bar
-line, each deck at a pitch of its own so that they can be told apart. The loop follows the deck as it plays: its tempo and a
-change of it, its loop, a stop. A deck that is off, stopped or unplugged is silent. It is a few clicks, not a track, and there
+Each playing deck is a drum loop in time with it, the same sound the page plays for its Listen button and in the demo: a bass for deck 1, a kick, snare and hat for deck 2, keys for deck 3, a wood block and shaker for deck 4 (decks 5 and 6 take the voices of 1 and 2), each deck in a place of its own in the stereo field. The notes change with the beat of the bar. The loop follows the deck as it plays: its tempo and a change of it, its loop, a stop. A deck that is off, stopped or unplugged is silent. It is a few clicks, not a track, and there
 is nothing in it of anyone's music.
 
     python -m deckbench --numbers 2,3 --on --audio-port 7320
 
 serves it on `tcp://127.0.0.1:7320`, in real time, to each client that connects: **raw stereo 16-bit little-endian samples at
 44.1 kHz** (what the DJS-1000 emulator takes as its input: `python app/virtual_djs.py --input-tcp 127.0.0.1:7320`). With
-`--audio-decks 2` only that deck is heard. To listen, or to make a file:
+`--audio-decks 2` only that deck is heard. The page's Listen button plays this same sound, streamed from the bench (`GET /api/audio/stream`), when the bench has a sound port. Without one it plays its own copy of the drums. To listen, or to make a file:
 
     ffplay -f s16le -ar 44100 -ac 2 tcp://127.0.0.1:7320
     ffmpeg -f s16le -ar 44100 -ac 2 -i tcp://127.0.0.1:7320 -t 10 decks.wav

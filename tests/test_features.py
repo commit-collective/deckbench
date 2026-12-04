@@ -155,19 +155,19 @@ def peaks(samples, floor):
 
 
 class AudioTests(unittest.TestCase):
-    def test_a_loop_has_a_kick_on_each_beat_and_follows_the_tempo(self):
+    def test_a_loop_has_a_kick_on_beats_1_and_3_and_follows_the_tempo(self):
         seconds = 4.0
         frames = int(seconds * audio.RATE)
-        at120 = audio.voice(2, 0.0, 120.0, frames)
-        at60 = audio.voice(2, 0.0, 60.0, frames)
+        at120 = audio.voice(2, 0.0, 120.0, frames)[0]
+        at60 = audio.voice(2, 0.0, 60.0, frames)[0]
         kicks120, kicks60 = peaks(at120, 0.5), peaks(at60, 0.5)
-        self.assertAlmostEqual(kicks120, 8, delta=1)                 # 2 beats a second
-        self.assertAlmostEqual(kicks60, 4, delta=1)
+        self.assertAlmostEqual(kicks120, 4, delta=1)                 # 2 beats a second, a kick on 2 of each 4
+        self.assertAlmostEqual(kicks60, 2, delta=1)
         self.assertGreater(max(abs(x) for x in at120[:2000]), 0.5)  # a kick at the very beginning
 
     def test_each_deck_has_a_pitch_of_its_own(self):
         a, b = audio.voice(1, 0.0, 120.0, 4000), audio.voice(4, 0.0, 120.0, 4000)
-        self.assertNotEqual(a[:2000], b[:2000])
+        self.assertNotEqual(a[0][:2000], b[0][:2000])
 
     def test_a_deck_that_does_not_play_is_silent(self):
         world = world_of(2, 3)

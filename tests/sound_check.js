@@ -6,6 +6,7 @@ const vm = require("vm");
 
 const sandbox = {window: {}, setInterval, clearInterval, Math, Number, Array, Object, Date, console};
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "deckbench", "ui", "voices.js"), "utf8"), sandbox);
 vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "deckbench", "ui", "sound.js"), "utf8") + "\n;globalThis.Sound = Sound;", sandbox);
 const Sound = sandbox.Sound;
 

@@ -184,7 +184,7 @@ function renderChips() {
   if (set.claim) box.append(chip("claims its number"));
   if (info.ports && info.ports.announce !== 50000) box.append(chip("ports +" + (info.ports.announce - 50000)));
   if (info.audio) box.append(chip(info.audio + (info.audio_source ? " · deck " + info.audio_source : ""), null, "unit input ",
-    "The decks' sound is served on this port, for a unit's input (the emulator's --input-tcp). The Listen button plays it in this browser instead"));
+    "The decks' sound is served on this port, for a unit's input (the emulator's --input-tcp). The Listen button plays this same sound in this browser"));
   if (info.recording) box.append(chip("recording a session", "bad", null, "A program (the emulator's REC) is keeping what is done to the decks, to play it back"));
 }
 
@@ -1355,12 +1355,25 @@ if ($("clearuploads")) $("clearuploads").addEventListener("click", async () => {
 
 /* ---- sound ---- */
 
+/* Says what Listen plays: the bench's sound (what its sound port serves) or the page's own drums. */
+function soundSource() {
+  const bench = Sound.on && Sound.source === "bench";
+  $("sound").title = !Sound.on ? "Listen in this browser: the bench's sound when it serves one (--audio-port), the page's own drums if not"
+    : bench ? "Playing the bench's sound, as its sound port serves it" : "Playing the page's own drums" + (Sound.note ? ". " + Sound.note : "");
+  const tag = $("soundsource");
+  tag.hidden = !Sound.on;
+  tag.textContent = bench ? "bench sound" : "page drums";
+}
+setInterval(() => { if (Sound.on) soundSource(); }, 1000);
+
 $("sound").addEventListener("click", async () => {
   try {
     const on = await Sound.toggle();
     $("sound").setAttribute("aria-pressed", String(on));
     $("sound").textContent = on ? "Listening" : "Listen";
-    if (on && S.state && !Sound.sources(S.state).length && !(Sound.metronome && Sound.masterBeats(S.state))) {
+    soundSource();
+    if (on && Sound.note) toast(Sound.note, "warn");
+    else if (on && !Sound.stream && S.state && !Sound.sources(S.state).length && !(Sound.metronome && Sound.masterBeats(S.state))) {
       toast("Listening. No bench deck plays now: one is heard once it plays (with the bench's mixer on, while it is on air). " +
             "Real players are not heard here: their music comes out of the mixer.", "warn");
     }

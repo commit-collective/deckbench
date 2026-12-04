@@ -213,7 +213,7 @@ class OnADeck(unittest.TestCase):
         self.deck.anchor_t, self.deck.anchor_pos = now, 0.0
         data = array.array("h")
         data.frombytes(Mixer(self.world).block(441, now))
-        self.assertEqual(list(data[0::2]), list(data[1::2]))     # the same on both sides, as it was
+        self.assertNotEqual(list(data[0::2]), list(data[1::2]))  # the page's drums, placed in the stereo field
         self.assertTrue(any(data))
 
     def test_another_track_or_clearing_gives_the_loop_back(self):
