@@ -13,6 +13,7 @@ one-shots of a deck's beat of the bar as [(delay, left, right)], where delay is 
 import json
 import math
 import os
+import threading
 
 RATE = 44100
 
@@ -122,7 +123,30 @@ def _part(p, beat):
     return [x * g for x, g in zip(source, _envelope(n, peak, length))]
 
 
+_mono = {}
 _cache = {}
+_lock = threading.Lock()
+
+
+def _parts(index, beat):
+    """The mono one-shots of voice `index` on `beat`: [(delay, samples)], made once (under a lock, so two readers do not both make it)."""
+    key = (index, beat)
+    if key not in _mono:
+        with _lock:
+            if key not in _mono:
+                _mono[key] = [(1 if p.get("when") == "half" else 0, m) for p in VOICES["voices"][index]
+                              for m in (_part(p, beat),) if m is not None]
+    return _mono[key]
+
+
+def warm():
+    """Makes every voice's notes now (a second or so), so that no block of the stream waits for one."""
+    for index in range(len(VOICES["voices"])):
+        for beat in range(1, 5):
+            _parts(index, beat)
+    for number in range(1, 9):
+        for beat in range(1, 5):
+            render(number, beat)
 
 
 def render(number, beat):
@@ -133,13 +157,8 @@ def render(number, beat):
         pan = max(-pan_spec["limit"], min(pan_spec["limit"], (number - pan_spec["centre"]) * pan_spec["spread"]))
         angle = (pan + 1) / 2 * math.pi / 2
         gain_l, gain_r = math.cos(angle), math.sin(angle)
-        parts = VOICES["voices"][(max(1, number) - 1) % len(VOICES["voices"])]
-        out = []
-        for p in parts:
-            mono = _part(p, beat)
-            if mono is not None:
-                out.append((1 if p.get("when") == "half" else 0, [x * gain_l for x in mono], [x * gain_r for x in mono]))
-        _cache[key] = out
+        index = (max(1, number) - 1) % len(VOICES["voices"])
+        _cache[key] = [(d, [x * gain_l for x in mono], [x * gain_r for x in mono]) for d, mono in _parts(index, beat)]
     return _cache[key]
 
 

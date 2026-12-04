@@ -8,12 +8,9 @@ A player's track title is read even when every player number from 1 to 4 is take
 
 ### Compatibility changes
 
+- Listen plays what the sound port serves when the bench has one: the same decks, input and sound files, in the page's drums. The bench's simulated mixer does not silence a closed channel there. Without a sound port, in the demo and on a phone that cannot stream, Listen keeps the page's drums and the mixer's on-air rule.
 - The sound port's drum loop is now the page's drums (bass, drums, keys and wood block, a stereo place for each deck), not the old kick, hat and tick. A recording made from it sounds different.
 - The emulator's adapter is now `--adapter djs1000-emulator`, as its repository was renamed. `djs1000-emu` still works.
-
-### The page
-
-- Listen plays the bench's own sound, the same as its sound port serves (the decks and the input chosen), with a note of which it plays. A bench with no sound port, the demo and a phone that cannot stream keep the page's drums.
 
 ### Observation and diagnostics
 

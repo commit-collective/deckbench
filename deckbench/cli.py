@@ -316,7 +316,6 @@ def main(argv=None):
                        "or give another port with --audio-port.\n" % (a.audio_port, e.strerror or e))
         log("sound on tcp://127.0.0.1:%d (raw stereo 16-bit 44.1 kHz)" % server.port)
         world.info["audio"] = "tcp://127.0.0.1:%d" % server.port
-        world.info["audio_stream"] = True                    # the page's Listen plays the same sound
     if not feed:
         log("broadcasting to %s" % broadcast)
     if not a.bind and a.http_host == "0.0.0.0":

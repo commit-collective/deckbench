@@ -233,21 +233,26 @@ const Sound = (() => {
   }
 
   /* The bench's own sound (its sound port, api/audio/stream): raw stereo 16-bit 44.1 kHz in a response that does not end. Each piece
-   * that arrives becomes an AudioBuffer, scheduled right after the one before. JITTER seconds are kept ahead of the audio clock,
-   * so a late piece does not leave a gap. When the stream falls behind the clock (a stall) it starts again from JITTER ahead.
-   * When it runs far ahead (a burst after a stall) the pieces over MAXAHEAD are dropped, so the delay does not grow. */
-  const RATE = 44100, JITTER = 0.12, MAXAHEAD = 0.35, PIECE = 1764;       /* 40 ms of frames */
+   * that arrives becomes an AudioBuffer, scheduled right after the one before. JITTER seconds are kept ahead of the audio clock, so a
+   * late piece does not leave a gap. The server's clock and the sound card's drift apart: each piece is played a little faster or
+   * slower (at most 0.5 %) to hold the lead at JITTER, so there is no gap or drop to wait for. A stall (a lead lost, or far too large
+   * after a burst) starts again from JITTER ahead. */
+  const RATE = 44100, JITTER = 0.12, PIECE = 1764;       /* 40 ms of frames */
+  const MAXAHEAD = 0.35, STALL = 2000, SETTLE = 1;       /* ms without data that is a stall, seconds of sound that make a stream good */
 
   s.source = "page";                                  /* what Listen plays: "bench" (the bench's sound) or "page" (the page's own drums) */
   s.note = "";                                        /* why it is the page's, when the bench has a sound but the page could not play it */
   s.stream = null;
   s.streamed = 0;                                     /* pieces played, for a check */
+  s.gaveUp = false;                                   /* the stream failed for good in this listen: the page's drums until it is switched off and on */
 
   s.canStream = (state) => !!(state && state.bench && state.bench.audio_stream) &&
-    !(typeof transport !== "undefined" && transport.demo) && typeof fetch === "function" && typeof AbortController === "function";
+    !(typeof transport !== "undefined" && transport.demo) && typeof fetch === "function" && typeof AbortController === "function" &&
+    !!window.ReadableStream && !!window.Response && "body" in Response.prototype;
 
-  /* Plays the bytes of one piece (an Int16 interleaved pair per frame) at `at` on the audio clock. */
-  s.playPcm = (bytes, at) => {
+  /* Plays the bytes of one piece (an Int16 interleaved pair per frame) at `at` on the audio clock, at `rate` (1 is as it was made).
+   * Gives the seconds it takes. */
+  s.playPcm = (bytes, at, rate = 1, st = null) => {
     const frames = bytes.length >> 2, view = new DataView(bytes.buffer, bytes.byteOffset, frames * 4);
     const buffer = s.ctx.createBuffer(2, frames, RATE), left = buffer.getChannelData(0), right = buffer.getChannelData(1);
     for (let i = 0; i < frames; i++) {
@@ -256,20 +261,35 @@ const Sound = (() => {
     }
     const node = s.ctx.createBufferSource();
     node.buffer = buffer;
+    node.playbackRate.value = rate;
     node.connect(s.master);
+    if (st) {
+      st.nodes.add(node);
+      node.onended = () => { st.nodes.delete(node); node.disconnect(); };
+    }
     node.start(at);
-    return frames / RATE;
+    return frames / RATE / rate;
   };
 
+  function endStream(st) {
+    st.abort.abort();
+    if (st.watch) clearInterval(st.watch);
+    for (const node of st.nodes) { try { node.onended = null; node.stop(); node.disconnect(); } catch (e) { /* not started */ } }
+    st.nodes.clear();
+  }
+
   async function runStream(st) {
+    st.heard = Date.now();
     const response = await transport.fetch("api/audio/stream", {signal: st.abort.signal});
     if (!response.ok || !response.body || !response.body.getReader) throw new Error("the bench's sound did not come (" + response.status + ")");
     const reader = response.body.getReader();
-    let rest = new Uint8Array(0), next = 0;
+    let rest = new Uint8Array(0), next = 0, sounded = 0;
     for (;;) {
       const {done, value} = await reader.read();
+      if (s.stream !== st) return;
       if (done) throw new Error("the bench's sound stopped");
       if (!value || !value.length) continue;
+      st.heard = Date.now();
       const all = new Uint8Array(rest.length + value.length);
       all.set(rest);
       all.set(value, rest.length);
@@ -277,31 +297,40 @@ const Sound = (() => {
       for (; all.length - at >= PIECE * 4; at += PIECE * 4) {
         const now = s.ctx.currentTime;
         if (next < now + 0.01) next = now + JITTER;                    /* the start, or a gap: start again, with the jitter buffer full */
-        if (next - now > MAXAHEAD) continue;                           /* too far ahead: drop this piece */
-        next += s.playPcm(all.subarray(at, at + PIECE * 4), next);
+        if (next - now > MAXAHEAD) continue;                           /* far too far ahead (a burst): drop this piece */
+        const rate = 1 + Math.max(-0.005, Math.min(0.005, (next - now - JITTER) / JITTER * 0.01));
+        next += s.playPcm(all.subarray(at, at + PIECE * 4), next, rate, st);
         s.streamed++;
+        sounded += PIECE / RATE;
       }
       rest = all.slice(at);
-      st.failures = 0;
+      if (sounded >= SETTLE) st.failures = 0;                          /* a stream that gives short reads and closes never settles */
     }
   }
 
-  /* Starts the bench's sound. Resolves to whether it plays. When it cannot (no streaming in this browser, the bench stopped
-   * serving it), the page's drums are used, and s.note says why. */
+  /* Starts the bench's sound. A stall, an error or a stream that ends is tried again a few times, then the page's drums are used,
+   * and s.note says why. */
   function startStream() {
-    const st = {abort: new AbortController(), failures: 0};
+    const st = {abort: new AbortController(), failures: 0, nodes: new Set(), heard: Date.now()};
     s.stream = st;
     s.source = "bench";
     s.note = "";
+    st.watch = setInterval(() => { if (Date.now() - st.heard > STALL) st.abort.abort(); }, 500);     /* a stalled connection is cut */
     (async () => {
       let delay = 500;
       while (s.stream === st) {
-        try { await runStream(st); } catch (e) {
+        try {
+          if (st.abort.signal.aborted) st.abort = new AbortController();
+          await runStream(st);
+        } catch (e) {
           if (s.stream !== st) return;
+          const why = Date.now() - st.heard > STALL ? "it stalled" : e.message;
           if (++st.failures > 3) {                                    /* gave up: the page's drums */
+            endStream(st);
             s.source = "page";
-            s.note = "The bench's sound is not coming (" + e.message + "): playing the page's own drums.";
+            s.note = "The bench's sound is not coming (" + why + "): playing the page's own drums.";
             s.stream = null;
+            s.gaveUp = true;
             s.last = {};
             return;
           }
@@ -315,6 +344,7 @@ const Sound = (() => {
   function tick() {
     const state = typeof S !== "undefined" ? S.state : null;
     if (!state || !s.ctx || s.ctx.state !== "running") return;
+    if (!s.stream && !s.gaveUp && !s.unsupported && s.canStream(state)) startStream();    /* the state came after the click */
     if (s.stream) {                                       /* the bench's sound plays: only the metronome is the page's */
       const master = s.metronome ? s.masterBeats(state) : null;
       if (master) {
@@ -324,7 +354,7 @@ const Sound = (() => {
         for (const b of s.beats(master, now, now + LOOKAHEAD, S.offset)) {
           if (b.k <= s.last.metronome.k) continue;
           s.last.metronome.k = b.k;
-          click(Math.max(s.ctx.currentTime, b.time + clock), b.beat);
+          click(Math.max(s.ctx.currentTime, b.time + clock + JITTER), b.beat);   /* as late as the sound is */
         }
       }
       return;
@@ -371,7 +401,7 @@ const Sound = (() => {
     if (s.on) {
       s.on = false;
       clearInterval(s.timer);
-      if (s.stream) { s.stream.abort.abort(); s.stream = null; }
+      if (s.stream) { const st = s.stream; s.stream = null; endStream(st); }
       s.last = {};
       for (const key of Object.keys(s.files)) stopFile(key);
       return false;
@@ -391,10 +421,10 @@ const Sound = (() => {
     const state = typeof S !== "undefined" ? S.state : null;
     s.source = "page";
     s.note = "";
-    if (s.canStream(state)) {
-      if (window.ReadableStream && window.Response && "body" in Response.prototype) startStream();
-      else s.note = "This browser cannot stream the bench's sound: playing the page's own drums.";
-    }
+    s.gaveUp = false;
+    s.unsupported = typeof S !== "undefined" && S.state && S.state.bench && S.state.bench.audio_stream && !s.canStream(S.state);
+    if (s.unsupported) s.note = "This browser cannot stream the bench's sound: playing the page's own drums.";
+    if (s.canStream(state)) startStream();
     s.timer = setInterval(tick, 25);
     return true;
   };

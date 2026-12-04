@@ -57,10 +57,14 @@ A file that will not do is answered with 400 and `{"error": ...}`, and nothing c
 
 ## In the page
 
-The **Listen** button of the page plays something like it in the browser, with no stream and no port: for each deck that plays, a kick
-on the beats 1 and 3, a snare on 2 and 4 and a hat between, made with Web Audio from the deck's tempo and place in its bar (the
-page counts the beats on from the bench's `phase`, as it does for the beat squares). Each deck has its place in the stereo field. With the
-bench's mixer on, only its decks that are on the air are heard. A real mixer on the network does not silence them, since its
+The **Listen** button of the page plays what the sound port serves: the bench streams the same blocks to the page
+(`GET /api/audio/stream`, raw stereo 16-bit 44.1 kHz), so it hears the same decks, the input chosen and the decks' sound files. The
+page keeps about 120 ms of it ahead and plays it slightly faster or slower to follow the bench's clock. The sound port ignores the
+bench's simulated mixer, so Listen then plays a deck whose channel is closed, where the page's own drums did not. A chip beside the
+button says whether it plays the "bench sound" or the "page drums". The page's own drums, the same voices the port renders, play when
+the bench runs no sound port, in the demo, and on a phone whose browser cannot stream. With them, for each deck that plays, the voices
+of `deckbench/ui/voices.js` are made with Web Audio from the deck's tempo and place in its bar (the page counts the beats on from the
+bench's `phase`, as it does for the beat squares). With the bench's mixer on, only its decks that are on the air are heard. A real mixer on the network does not silence them, since its
 faders do not carry their sound. A browser starts sound only after a click, so it is off when the page opens.
 It is for hearing the decks. The stream above is what a device under test is fed.
 

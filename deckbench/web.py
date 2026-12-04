@@ -86,7 +86,7 @@ import socket
 import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .audio import AudioError, paced_blocks
+from .audio import AudioError
 from . import uploads as upload_store
 from .core import log
 from .journal import Journal
@@ -281,8 +281,8 @@ def serve(world, host="127.0.0.1", port=8750, allow_origins=(), token=None, trac
         def audio_stream(self):
             """What the sound port serves, for the page: the same mixer's blocks as raw stereo 16-bit 44.1 kHz, until the page
             goes away. 404 when the bench runs no sound port."""
-            mixer = getattr(world, "audio_mixer", None)
-            if mixer is None:
+            hub = getattr(world, "audio_hub", None)
+            if hub is None:
                 self.send(404, encode_json({"error": "the bench runs no sound port (--audio-port)"}))
                 return
             self.send_response(200)
@@ -291,8 +291,9 @@ def serve(world, host="127.0.0.1", port=8750, allow_origins=(), token=None, trac
             self.send_header("X-Audio-Format", "s16le;rate=44100;channels=2")
             self.cors()
             self.end_headers()
+            self.connection.settimeout(2.0)          # a phone that stops reading is let go, also when sharing stops
             try:
-                for block in paced_blocks(mixer, lambda: self.server.closed):
+                for block in hub.blocks(lambda: self.server.closed):
                     self.wfile.write(block)
                     self.wfile.flush()
             except (OSError, ValueError):

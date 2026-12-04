@@ -13,6 +13,7 @@ out in real time to whoever connects to a TCP port, as raw stereo 16-bit little-
 import array
 import math
 import os
+import queue
 import shutil
 import socket
 import struct
@@ -195,10 +196,24 @@ def load_file(path, bpm, offset=0.0):
     return Track(path, left, right, bpm, offset)
 
 
+from . import drums
 from .drums import voice, VOICES      # the decks' drum loop, as the page plays it (ui/voices.js)
 
 
 class Mixer:
+    @staticmethod
+    def _drums(number, position, tempo, frames, shift, loop):
+        """A deck's drums for a block. A block that crosses the end of the deck's loop is made in two parts, the second from the loop's
+        start, as the page's sequencer wraps."""
+        if loop and position < loop[0] + loop[1]:
+            end = loop[0] + loop[1]
+            first = int(math.ceil((end - position) * 60.0 / tempo * RATE))
+            if 0 < first < frames:
+                a_l, a_r = voice(number, position, tempo, first, shift=shift)
+                b_l, b_r = voice(number, loop[0], tempo, frames - first, shift=shift)
+                return a_l + b_l, a_r + b_r
+        return voice(number, position, tempo, frames, shift=shift)
+
     def __init__(self, world, numbers=None):
         self.world = world
         self.numbers = numbers               # the decks that are heard (None: all of them)
@@ -209,18 +224,18 @@ class Mixer:
         mix_l, mix_r = [0.0] * frames, [0.0] * frames
         with self.world.lock:
             only = self.numbers if self.numbers is not None else self.world.audio_decks      # the decks started with, or the one chosen since
-            heard = [(d.number, d.position(now), d.tempo(), getattr(d, "audio", None), getattr(d, "bar_shift", 0))
+            heard = [(d.number, d.position(now), d.tempo(), getattr(d, "audio", None), getattr(d, "bar_shift", 0), d.loop)
                      for d in self.world.decks.values()
                      if d.enabled and d.playing and not getattr(d, "unplugged", False)
                      and (only is None or d.number in only)]
-        for number, position, tempo, track, shift in heard:
+        for number, position, tempo, track, shift, loop in heard:
             if track:                                  # a track of its own: the file, at the deck's tempo
                 left, right = track.block(position, tempo, frames)
                 for i in range(frames):
                     mix_l[i] += left[i]
                     mix_r[i] += right[i]
                 continue
-            drum_l, drum_r = voice(number, position, tempo, frames, shift=shift)
+            drum_l, drum_r = self._drums(number, position, tempo, frames, shift, loop)
             for i in range(frames):
                 mix_l[i] += drum_l[i]
                 mix_r[i] += drum_r[i]
@@ -231,24 +246,65 @@ class Mixer:
         return samples.tobytes()
 
 
-def paced_blocks(mixer, stopped):
-    """The mixer's blocks of BLOCK frames, one every 10 ms of real time, until `stopped()`. The moment of each block follows
-    the frames already given, not the sleeps, and starts on the sample grid of the clock, so two readers started at
-    different times hear the same samples at the same moment."""
-    step = BLOCK / RATE
-    due = time.perf_counter()
-    began = round(time.time() * RATE) / RATE
-    sent = 0
-    while not stopped():
-        yield mixer.block(BLOCK, began + sent / RATE)
-        sent += BLOCK
-        due += step
-        wait = due - time.perf_counter()
-        if wait > 0:
-            time.sleep(wait)
-        elif wait < -0.5:            # far behind (a stall): start over from now
-            due = time.perf_counter()
-            began, sent = round(time.time() * RATE) / RATE, 0
+class Hub:
+    """One render of the mix for all the listeners: the TCP port's clients and the page's streams read the same blocks, one every 10 ms of
+    real time. The moment of each block follows the frames already given, not the sleeps, and starts on the sample grid of the clock, so
+    two listeners started at different times hear the same samples at the same moment. It runs only while someone listens. A listener
+    that falls behind (a queue of 2 s) loses blocks, it never holds the others back."""
+
+    def __init__(self, mixer):
+        self.mixer = mixer
+        self.lock = threading.Lock()
+        self.subs = set()
+        self.thread = None
+
+    def blocks(self, stopped):
+        """The blocks, until `stopped()`."""
+        q = queue.Queue(maxsize=200)
+        with self.lock:
+            self.subs.add(q)
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._run, daemon=True)
+                self.thread.start()
+        try:
+            while not stopped():
+                try:
+                    yield q.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+        finally:
+            with self.lock:
+                self.subs.discard(q)
+
+    def _run(self):
+        step = BLOCK / RATE
+        due = time.perf_counter()
+        began = round(time.time() * RATE) / RATE
+        sent = 0
+        while True:
+            with self.lock:
+                if not self.subs:
+                    self.thread = None
+                    return
+                subs = list(self.subs)
+            block = self.mixer.block(BLOCK, began + sent / RATE)
+            for q in subs:
+                try:
+                    q.put_nowait(block)
+                except queue.Full:
+                    try:
+                        q.get_nowait()
+                        q.put_nowait(block)
+                    except (queue.Empty, queue.Full):
+                        pass
+            sent += BLOCK
+            due += step
+            wait = due - time.perf_counter()
+            if wait > 0:
+                time.sleep(wait)
+            elif wait < -0.5:            # far behind (a stall): start over from now
+                due = time.perf_counter()
+                began, sent = round(time.time() * RATE) / RATE, 0
 
 
 class AudioServer:
@@ -256,7 +312,11 @@ class AudioServer:
 
     def __init__(self, world, host="127.0.0.1", port=7320, numbers=None):
         self.mixer = Mixer(world, numbers)
-        world.audio_mixer = self.mixer       # the web page's stream (/api/audio/stream) plays the same mixer
+        self.hub = Hub(self.mixer)
+        drums.warm()                         # every voice's notes are made now, not in a block
+        world.audio_mixer = self.mixer
+        world.audio_hub = self.hub           # the web page's stream (/api/audio/stream) plays the same blocks
+        world.info["audio_stream"] = True    # the page's Listen plays them
         self.srv = socket.socket()
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.srv.bind((host, port))
@@ -279,7 +339,7 @@ class AudioServer:
 
     def _serve(self, conn):
         try:
-            for block in paced_blocks(self.mixer, lambda: self.closed):
+            for block in self.hub.blocks(lambda: self.closed):
                 conn.sendall(block)
         except OSError:
             pass

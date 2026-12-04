@@ -101,6 +101,40 @@ class AudioStream(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_all_the_listeners_share_one_render(self):
+        world = bench()
+        sound = audio.AudioServer(world, "127.0.0.1", 0)
+        server = serve(world, "127.0.0.1", 0)
+        base = "http://127.0.0.1:%d/" % server.server_address[1]
+        calls = []
+        real = sound.mixer.block
+        sound.mixer.block = lambda frames, now=None: (calls.append(1), real(frames, now))[1]
+        try:
+            got = {}
+            threads = [threading.Thread(target=read_tcp, args=(sound.port, 0.5, got)), threading.Thread(target=read_http, args=(base, 0.5, got)),
+                       threading.Thread(target=read_http, args=(base, 0.5, {}))]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+            self.assertLess(len(calls), 90)              # about 50 blocks for half a second, not 150 for three listeners
+        finally:
+            sound.close()
+            server.shutdown()
+            server.server_close()
+
+    def test_a_block_that_crosses_the_loop_end_wraps_to_its_start(self):
+        world = bench((2,))
+        deck = world.decks[2]
+        now = time.time()
+        deck.loop = (0.0, 1.0)
+        deck.anchor_t, deck.anchor_pos = now, 0.99          # 0.005 s from the loop's end at 120 BPM
+        block = array.array("h")
+        block.frombytes(audio.Mixer(world).block(4410, now))
+        wrapped = audio.voice(2, 0.0, 120.0, 4410 - 221)[0]
+        i = 221 + 400                                            # well after the wrap: the kick of the loop's first beat
+        self.assertAlmostEqual(block[i * 2] / 32767, wrapped[400], delta=0.002)
+
     def test_the_stream_follows_the_input_selector(self):
         world = bench()
         sound = audio.AudioServer(world, "127.0.0.1", 0)
