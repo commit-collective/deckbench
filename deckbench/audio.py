@@ -219,30 +219,44 @@ class Mixer:
         self.numbers = numbers               # the decks that are heard (None: all of them)
 
     def block(self, frames, now=None):
-        """`frames` stereo frames for the moment `now`, as 16-bit little-endian bytes."""
+        """`frames` stereo frames for the moment `now`, as 16-bit little-endian bytes: what the sound port serves, before any fader."""
+        return self.blocks(frames, now)[0]
+
+    def blocks(self, frames, now=None):
+        """(port, page): the block of the sound port, and the page's. Each deck is rendered once. The page's leaves out the decks that
+        a mixer (the bench's own, or one on the network) has off the air, as the page's own drums do. The port's does not: a sampler
+        records the decks as they come, before the faders."""
         now = time.time() if now is None else now
-        mix_l, mix_r = [0.0] * frames, [0.0] * frames
+        port_l, port_r = [0.0] * frames, [0.0] * frames
+        page_l, page_r = [0.0] * frames, [0.0] * frames
         with self.world.lock:
             only = self.numbers if self.numbers is not None else self.world.audio_decks      # the decks started with, or the one chosen since
-            heard = [(d.number, d.position(now), d.tempo(), getattr(d, "audio", None), getattr(d, "bar_shift", 0), d.loop)
+            mixer_on = any(getattr(getattr(p, "mixer", None), "on", False) for p in self.world.protocols)
+            heard = [(d.number, d.position(now), d.tempo(), getattr(d, "audio", None), getattr(d, "bar_shift", 0), d.loop,
+                      not mixer_on or bool(d.on_air if d.on_air is not None else d.playing))
                      for d in self.world.decks.values()
                      if d.enabled and d.playing and not getattr(d, "unplugged", False)
                      and (only is None or d.number in only)]
-        for number, position, tempo, track, shift, loop in heard:
+        for number, position, tempo, track, shift, loop, on_air in heard:
             if track:                                  # a track of its own: the file, at the deck's tempo
                 left, right = track.block(position, tempo, frames)
-                for i in range(frames):
-                    mix_l[i] += left[i]
-                    mix_r[i] += right[i]
-                continue
-            drum_l, drum_r = self._drums(number, position, tempo, frames, shift, loop)
+            else:
+                left, right = self._drums(number, position, tempo, frames, shift, loop)
             for i in range(frames):
-                mix_l[i] += drum_l[i]
-                mix_r[i] += drum_r[i]
+                port_l[i] += left[i]
+                port_r[i] += right[i]
+            if on_air:
+                for i in range(frames):
+                    page_l[i] += left[i]
+                    page_r[i] += right[i]
+        return self._pcm(port_l, port_r), self._pcm(page_l, page_r)
+
+    @staticmethod
+    def _pcm(mix_l, mix_r):
         samples = array.array("h")
-        for i in range(frames):
-            samples.append(int(max(-1.0, min(1.0, mix_l[i])) * 32767))
-            samples.append(int(max(-1.0, min(1.0, mix_r[i])) * 32767))
+        for l, r in zip(mix_l, mix_r):
+            samples.append(int(max(-1.0, min(1.0, l)) * 32767))
+            samples.append(int(max(-1.0, min(1.0, r)) * 32767))
         return samples.tobytes()
 
 
@@ -258,8 +272,8 @@ class Hub:
         self.subs = set()
         self.thread = None
 
-    def blocks(self, stopped):
-        """The blocks, until `stopped()`."""
+    def blocks(self, stopped, page=False):
+        """The blocks, until `stopped()`: the sound port's, or the page's (what a mixer has off the air is left out)."""
         q = queue.Queue(maxsize=200)
         with self.lock:
             self.subs.add(q)
@@ -269,7 +283,7 @@ class Hub:
         try:
             while not stopped():
                 try:
-                    yield q.get(timeout=0.5)
+                    yield q.get(timeout=0.5)[1 if page else 0]
                 except queue.Empty:
                     continue
         finally:
@@ -287,7 +301,7 @@ class Hub:
                     self.thread = None
                     return
                 subs = list(self.subs)
-            block = self.mixer.block(BLOCK, began + sent / RATE)
+            block = self.mixer.blocks(BLOCK, began + sent / RATE)
             for q in subs:
                 try:
                     q.put_nowait(block)

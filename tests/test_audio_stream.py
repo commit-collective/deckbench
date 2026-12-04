@@ -107,8 +107,8 @@ class AudioStream(unittest.TestCase):
         server = serve(world, "127.0.0.1", 0)
         base = "http://127.0.0.1:%d/" % server.server_address[1]
         calls = []
-        real = sound.mixer.block
-        sound.mixer.block = lambda frames, now=None: (calls.append(1), real(frames, now))[1]
+        real = sound.mixer.blocks
+        sound.mixer.blocks = lambda frames, now=None: (calls.append(1), real(frames, now))[1]
         try:
             got = {}
             threads = [threading.Thread(target=read_tcp, args=(sound.port, 0.5, got)), threading.Thread(target=read_http, args=(base, 0.5, got)),
@@ -134,6 +134,27 @@ class AudioStream(unittest.TestCase):
         wrapped = audio.voice(2, 0.0, 120.0, 4410 - 221)[0]
         i = 221 + 400                                            # well after the wrap: the kick of the loop's first beat
         self.assertAlmostEqual(block[i * 2] / 32767, wrapped[400], delta=0.002)
+
+    def test_the_page_follows_the_mixers_air_and_the_port_does_not(self):
+        world = bench((2, 3))
+        class Mix:
+            on = True
+        class Protocol:
+            mixer = Mix()
+        world.protocols.append(Protocol())
+        world.decks[2].on_air = False                         # its fader is closed
+        world.decks[3].on_air = True
+        now = time.time()
+        port, page = audio.Mixer(world).blocks(4410, now)
+        only3 = audio.Mixer(world, {3}).block(4410, now)
+        self.assertNotEqual(port, page)
+        self.assertEqual(len(port), len(page))
+        a, b, c = array.array("h"), array.array("h"), array.array("h")
+        a.frombytes(page), b.frombytes(only3), c.frombytes(port)
+        self.assertLessEqual(max(abs(x - y) for x, y in zip(a, b)), 2)         # the page hears deck 3 only
+        Mix.on = False
+        port, page = audio.Mixer(world).blocks(4410, time.time())
+        self.assertEqual(port, page)                                           # no mixer: all the decks
 
     def test_the_stream_follows_the_input_selector(self):
         world = bench()

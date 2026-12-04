@@ -58,9 +58,9 @@ A file that will not do is answered with 400 and `{"error": ...}`, and nothing c
 ## In the page
 
 The **Listen** button of the page plays what the sound port serves: the bench streams the same blocks to the page
-(`GET /api/audio/stream`, raw stereo 16-bit 44.1 kHz), so it hears the same decks, the input chosen and the decks' sound files. The
-page keeps about 120 ms of it ahead and plays it slightly faster or slower to follow the bench's clock. The sound port ignores the
-bench's simulated mixer, so Listen then plays a deck whose channel is closed, where the page's own drums did not. A chip beside the
+(`GET /api/audio/stream`, raw stereo 16-bit 44.1 kHz), so it hears the same decks, the input chosen and the decks' sound files, less the decks a mixer has off the air. The
+page keeps about 120 ms of it ahead and plays it slightly faster or slower to follow the bench's clock. The sound port itself ignores the
+bench's mixer and its faders, as a sampler records the decks before them, but the stream the page plays leaves out a deck that a mixer has off the air, as the page's own drums do. A chip beside the
 button says whether it plays the "bench sound" or the "page drums". The page's own drums, the same voices the port renders, play when
 the bench runs no sound port, in the demo, and on a phone whose browser cannot stream. With them, for each deck that plays, the voices
 of `deckbench/ui/voices.js` are made with Web Audio from the deck's tempo and place in its bar (the page counts the beats on from the

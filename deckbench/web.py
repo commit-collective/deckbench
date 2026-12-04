@@ -293,7 +293,7 @@ def serve(world, host="127.0.0.1", port=8750, allow_origins=(), token=None, trac
             self.end_headers()
             self.connection.settimeout(2.0)          # a phone that stops reading is let go, also when sharing stops
             try:
-                for block in hub.blocks(lambda: self.server.closed):
+                for block in hub.blocks(lambda: self.server.closed, page=True):
                     self.wfile.write(block)
                     self.wfile.flush()
             except (OSError, ValueError):
