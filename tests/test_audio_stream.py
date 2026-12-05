@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """The page's Listen plays /api/audio/stream: the same mixer as the sound port's TCP clients get, the same samples at the same moment."""
 import array
+from concurrent.futures import ThreadPoolExecutor
 import json
 import socket
+import struct
 import threading
 import time
 import unittest
@@ -27,7 +29,10 @@ def read_tcp(port, seconds, out):
     with socket.create_connection(("127.0.0.1", port), timeout=5) as c:
         data = b""
         while len(data) < int(seconds * audio.RATE) * 4:
-            data += c.recv(65536)
+            chunk = c.recv(65536)
+            if not chunk:
+                raise EOFError("the sound port closed before sending enough audio")
+            data += chunk
     out["tcp"] = data
 
 
@@ -106,18 +111,42 @@ class AudioStream(unittest.TestCase):
         sound = audio.AudioServer(world, "127.0.0.1", 0)
         server = serve(world, "127.0.0.1", 0)
         base = "http://127.0.0.1:%d/" % server.server_address[1]
-        calls = []
-        real = sound.mixer.blocks
-        sound.mixer.blocks = lambda frames, now=None: (calls.append(1), real(frames, now))[1]
+        started = threading.Event()
+        render = sound.hub._run
+        render_id = 0
+
+        def wait_for_listeners():
+            if started.wait(5):
+                render()
+
+        def numbered_blocks(frames, now=None):
+            nonlocal render_id
+            render_id += 1
+            block = struct.pack("<i", render_id) * frames
+            return block, block
+
+        sound.hub._run = wait_for_listeners
+        sound.mixer.blocks = numbered_blocks
         try:
-            got = {}
-            threads = [threading.Thread(target=read_tcp, args=(sound.port, 0.5, got)), threading.Thread(target=read_http, args=(base, 0.5, got)),
-                       threading.Thread(target=read_http, args=(base, 0.5, {}))]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join(10)
-            self.assertLess(len(calls), 90)              # about 50 blocks for half a second, not 150 for three listeners
+            tcp, http1, http2 = {}, {}, {}
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                readers = [pool.submit(read_tcp, sound.port, 0.1, tcp),
+                           pool.submit(read_http, base, 0.1, http1),
+                           pool.submit(read_http, base, 0.1, http2)]
+                deadline = time.monotonic() + 4
+                while time.monotonic() < deadline:
+                    with sound.hub.lock:
+                        if len(sound.hub.subs) == 3:
+                            started.set()
+                            break
+                    time.sleep(0.01)
+                self.assertTrue(started.is_set(), "all three listeners subscribed")
+                for reader in readers:
+                    reader.result(timeout=5)
+            expected = b"".join(struct.pack("<i", n) * audio.BLOCK for n in range(1, 11))
+            self.assertEqual(tcp["tcp"][:len(expected)], expected)
+            self.assertEqual(http1["http"], expected)
+            self.assertEqual(http2["http"], expected)
         finally:
             sound.close()
             server.shutdown()

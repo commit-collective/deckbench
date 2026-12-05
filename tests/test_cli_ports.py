@@ -6,6 +6,8 @@ import subprocess
 import sys
 import unittest
 
+from deckbench.testing import free_shift
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -16,7 +18,7 @@ class BusyPorts(unittest.TestCase):
         held.listen(1)
         self.addCleanup(held.close)
         port = held.getsockname()[1]
-        result = subprocess.run([sys.executable, "-m", "deckbench", "--numbers", "4", "--port-shift", "300",
+        result = subprocess.run([sys.executable, "-m", "deckbench", "--numbers", "4", "--port-shift", str(free_shift()),
                                  *[a.replace("PORT", str(port)) for a in args]],
                                 cwd=ROOT, capture_output=True, text=True, timeout=60)
         return result, port
