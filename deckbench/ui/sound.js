@@ -152,14 +152,56 @@ const Sound = (() => {
     s.clicks++;
   }
 
-  /* A beat of a deck, in its voice. Each deck has its own place in the stereo field. */
+  /* A beat of a deck, in its voice, into `out` of the context `ctx`. Each deck has its own place in the stereo field. */
+  function voiceOn(ctx, out, number, beat, at, half) {
+    const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null, p = V().pan;
+    if (pan) { pan.pan.value = Math.max(-p.limit, Math.min(p.limit, (number - p.centre) * p.spread)); pan.connect(out); }
+    s.voices[(Math.max(1, number) - 1) % s.voices.length](ctx, pan || out, beat, at, half);
+  }
+
   function play(deck, number, beat, at, half) {
-    const ctx = s.ctx, pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null, p = V().pan;
-    const out = pan || s.master;
-    if (pan) { pan.pan.value = Math.max(-p.limit, Math.min(p.limit, (number - p.centre) * p.spread)); pan.connect(s.master); }
-    s.voices[(Math.max(1, number) - 1) % s.voices.length](ctx, out, beat, at, half);
+    voiceOn(s.ctx, s.master, number, beat, at, half);
     s.played++;
   }
+
+  /* The loudness of a deck's drums over one bar at `bpm`, as the waveform of the strip shows a sound file's: rendered here, offline, from the
+   * same voices the page plays (the bench's sound port renders the same ones), so that whether the drums fall on the grid can be seen, with
+   * no sound file and in the demo too. Two bars are rendered and the second kept, so that the tail of the bar's last beat is at its start.
+   * Gives {peaks (0 to 100), rate, offset: 0, bpm, cycle: 4, shift}, or null until it is rendered. A tempo that moves is rendered once at
+   * a time: the last one shows until the next is ready. */
+  const WAVE_RATE = 100;
+  s.drumWaves = {};
+  s.drumWave = (number, bpm, shift) => {
+    const Offline = typeof window !== "undefined" ? (window.OfflineAudioContext || window.webkitOfflineAudioContext) : null;
+    if (!Offline || !(bpm > 0)) return null;
+    const key = number + "|" + bpm.toFixed(1);
+    let entry = s.drumWaves[number];
+    if (!entry) entry = s.drumWaves[number] = {key: null, wave: null, pending: false};
+    if (entry.key !== key && !entry.pending) {
+      entry.pending = true;
+      const spb = 60 / bpm, ctx = new Offline(2, Math.ceil(8 * spb * RATE), RATE), master = ctx.createGain();
+      master.connect(ctx.destination);
+      for (let i = 0; i < 8; i++) voiceOn(ctx, master, number, (i % 4) + 1, i * spb, spb / 2);
+      const done = (buffer) => {
+        const from = Math.round(4 * spb * RATE), per = RATE / WAVE_RATE, a = buffer.getChannelData(0), b = buffer.getChannelData(1), peaks = [];
+        for (let i = from; i + per <= buffer.length; i += per) {
+          let top = 0;
+          for (let j = i; j < i + per; j++) top = Math.max(top, Math.abs(a[j]), Math.abs(b[j]));
+          peaks.push(Math.min(100, top * 100));
+        }
+        entry.key = key;
+        entry.wave = {peaks: peaks.map((p, i) => (peaks[Math.max(0, i - 1)] + 2 * p + peaks[Math.min(peaks.length - 1, i + 1)]) / 4),
+                      rate: WAVE_RATE, offset: 0, bpm, cycle: 4};
+        entry.pending = false;
+      };
+      const fail = () => { entry.key = key; entry.pending = false; };
+      try {
+        const run = ctx.startRendering();
+        if (run && run.then) run.then(done, fail); else ctx.oncomplete = (e) => done(e.renderedBuffer);
+      } catch (e) { fail(); }
+    }
+    return entry.wave ? Object.assign({}, entry.wave, {shift: shift || 0}) : null;
+  };
 
   /* the WAV of a deck's file, from the bench, decoded once: null while it comes, false if it could not be got */
   function fileBuffer(number, a) {

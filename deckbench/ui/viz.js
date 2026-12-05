@@ -169,14 +169,18 @@ const Strip = (() => {
 
   /* The waveform: for each run of beats that follow each other in the file, the file's loudness over them (the file's second of beat b
    * is offset + b * 60 / bpm, bpm being the tempo it was made at) spread over their width on the strip, so that a loop's jump back
-   * shows in it. wave is {peaks (0 to 100, see smooth), rate (a second of them), offset, bpm}. It is one shape, mirrored round the
+   * shows in it. wave is {peaks (0 to 100, see smooth), rate (a second of them), offset, bpm}, and for drums also cycle and shift (one bar of
+   * cycle beats that goes round). It is one shape, mirrored round the
    * middle, with the loudness between two values taken in proportion, so that it moves smoothly as the strip does. */
   v.waveform = (g, wave, ticks, x, gap, w, h, colour) => {
     const {peaks, rate, offset, bpm} = wave;
     if (!peaks || !peaks.length || !(wave.beatTime || bpm > 0)) return;
     /* the file's second of a beat of the track: a real player's from its beat grid (beatTime), whose beats need not be
        evenly spaced, a bench deck's from the tempo the file was made at */
-    const time = wave.beatTime || ((b) => offset + b * 60 / bpm);
+    /* drums are one bar that goes round (`cycle` beats, `shift` beats into the bar at the track's first beat) */
+    const time = wave.beatTime || (wave.cycle
+      ? (b) => offset + ((((b + (wave.shift || 0)) % wave.cycle) + wave.cycle) % wave.cycle) * 60 / bpm
+      : (b) => offset + b * 60 / bpm);
     const mid = h / 2, scale = h * 0.42 / 100, last = peaks.length - 1;
     const level = (i) => {                                          /* at a place of the file, in values: 0 outside it */
       if (i < 0 || i > last) return 0;

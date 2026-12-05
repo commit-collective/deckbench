@@ -12,6 +12,10 @@ A player's track title is read even when every player number from 1 to 4 is take
 - The sound port's drum loop is now the page's drums (bass, drums, keys and wood block, a stereo place for each deck), not the old kick, hat and tick. A recording made from it sounds different.
 - The emulator's adapter is now `--adapter djs1000-emulator`, as its repository was renamed. `djs1000-emu` still works.
 
+### The page
+
+- A deck with no sound file shows the waveform of its drums on its strip, on the deck's beat grid, in the demo too.
+
 ### Observation and diagnostics
 
 - Read track info gets the title of a USB or SD track from the stick's rekordbox database when the bench has no

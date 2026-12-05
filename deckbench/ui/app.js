@@ -584,6 +584,13 @@ function waveOf(n, d) {
   return w ? Object.assign({offset: d.audio.offset, bpm: d.audio.bpm}, w) : null;
 }
 
+/* The waveform of the drums a bench deck plays when it has no sound file: one bar of them, rendered by the page from the voices it
+   plays, so that it can be seen whether they sit on the deck's grid. */
+function drumWaveOf(n, d) {
+  if (d.audio || d.linked || !d.phase) return null;
+  return Sound.drumWave(Number(n), d.phase[2], d.bar_shift || 0);
+}
+
 /* The waveform of a real player's track that a bench deck has loaded, read by the bench from that player (api/deck/N/track-waveform),
    once the deck says it is ready: by deck, for the track it was read for. */
 const linkedWaves = {};
@@ -693,7 +700,7 @@ function strips() {
   const now = Date.now() / 1000;
   for (const [n, d] of Object.entries(S.state.decks)) {
     const card = $("deck" + n), canvas = card && card.querySelector(".strip");
-    if (canvas && d.on) Strip.draw(canvas, Strip.layout(d, now, S.offset), {wave: waveOf(n, d) || linkedWaveOf(n, d)});
+    if (canvas && d.on) Strip.draw(canvas, Strip.layout(d, now, S.offset), {wave: waveOf(n, d) || linkedWaveOf(n, d) || drumWaveOf(n, d)});
     else if (canvas) canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
   }
   for (const d of devicesOf(S.state)) {
