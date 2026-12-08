@@ -2274,11 +2274,11 @@ class Prolink(Protocol):
             st = d.get("status") or {}
             if st.get("play"):
                 items.append((False, "player %d is playing: stop it before the replay" % n))
-        for s in steps:                 # what the replay leaves to the owner: starts and hot cues to clear by hand
+        for s in steps:                 # what the replay leaves to the owner, and the hot cues Deckbench made
             if s.get("by_hand"):
                 items.append((False, s["by_hand"]))
             if isinstance(s.get("made_cue"), dict):
-                items.append((False, s.get("text") or "a hot cue Deckbench made: clear it by hand"))
+                items.append((True, s.get("text") or "a hot cue Deckbench made"))
         loads = []
         for s in mine:
             if s["do"] == "player" and "load" in s:

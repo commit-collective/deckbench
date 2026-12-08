@@ -9,6 +9,7 @@ player's track title is read even when every player number from 1 to 4 is taken.
 
 ### Compatibility changes
 
+- Recording a mix presses empty hot cue pads on players with Player control on, to keep the places they stop at.
 - Listen plays what the sound port serves when the bench has one: the same decks, input and sound files, in the page's drums. A deck a mixer has off the air is still left out of Listen, but not of the sound port, which stays before the faders. Without a sound port, in the demo and on a phone that cannot stream, Listen keeps the page's own drums.
 - The sound port's drum loop is now the page's drums (bass, drums, keys and wood block, a stereo place for each deck), not the old kick, hat and tick. A recording made from it sounds different.
 - The emulator's adapter is now `--adapter djs1000-emulator`, as its repository was renamed. `djs1000-emu` still works.
@@ -30,7 +31,8 @@ player's track title is read even when every player number from 1 to 4 is taken.
   three models. What it cannot replay is noted at its time.
 - `player` steps can press the pads of the three models.
 - A player paused or cued where no hot cue is gets one on an empty pad during the recording, from H down. The replay
-  starts from it and deletes it afterwards. A start from such a place on a model without pads is listed to do by hand.
+  starts from it, and `python -m deckbench.mixrecord --clear` makes the scenario that deletes these cues when you are
+  done. A start from such a place on a model without pads is listed to do by hand.
 - A PLAY from one of the DJ's hot cues is replayed as that hot cue. A CDJ-3000's place is matched to it to the millisecond.
 - `only_if` makes a `player` step depend on the player's state.
 - `on_beat` makes a step wait for a beat of a deck, a player or the tempo master.

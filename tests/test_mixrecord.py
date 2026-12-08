@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from deckbench.core import Deck, World
-from deckbench.mixrecord import MixRecorder, build, from_capture
+from deckbench.mixrecord import MixRecorder, build, clearing, from_capture
 from deckbench.protocols import transport
 from deckbench.protocols.prolink import Ports, Prolink
 from deckbench.scenario import Scenario
@@ -240,13 +240,19 @@ class Recording(unittest.TestCase):
     def test_a_player_started_where_it_was_moved_to(self):
         scenario, presses = self.moved_then_played(cues=[])
         self.assertEqual(presses, ["hot-cue-8"])                    # the last pad keeps that place
-        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-8", "hot-cue-delete-8"])
+        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-8"])    # it stays for the next replay
         start = next(x for x in scenario["steps"] if x.get("press") == "hot-cue-8")
         self.assertTrue(start["made_cue"])
         self.assertEqual(start["only_if"]["play"], False)
-        delete = next(x for x in scenario["steps"] if x.get("press") == "hot-cue-delete-8")
-        self.assertGreater(delete["at"], start["at"])
         self.assertNotIn("notes", scenario)
+        made = next(x for x in scenario["steps"] if isinstance(x.get("made_cue"), dict))
+        self.assertEqual(made["made_cue"], {"player": 2, "pad": 8, "source": 2, "slot": 3, "rbid": 99})
+        self.assertIn((True, made["text"]), Prolink(World()).check_steps(scenario["steps"]))
+        clear = clearing(scenario)
+        Scenario(clear)
+        self.assertEqual([x for _, _, x in actions(clear)], ["load 99", "hot-cue-delete-8"])
+        delete = clear["steps"][-1]
+        self.assertEqual(delete["only_if"], {"source": 2, "slot": 3, "rbid": 99})
 
     def test_a_made_hot_cue_takes_the_highest_empty_pad(self):
         far = round(300 * 60000 / 128)
@@ -255,13 +261,15 @@ class Recording(unittest.TestCase):
         self.assertEqual(presses, ["hot-cue-6"])                    # never over one of the DJ's
         self.assertIn("hot-cue-6", [x for _, _, x in actions(scenario)])
 
+    @staticmethod
+    def moved_on(s, one):
+        one.beat = 97
+        s.wait(2, one)
+
     def test_a_player_moved_on_has_its_made_hot_cue_deleted(self):
-        def again(s, one):
-            one.beat = 97
-            s.wait(2, one)
-        scenario, presses = self.moved_then_played(cues=[], then=again)
+        scenario, presses = self.moved_then_played(cues=[], then=self.moved_on)
         self.assertEqual(presses, ["hot-cue-8", "hot-cue-delete-8", "hot-cue-8"])
-        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-8", "hot-cue-delete-8"])
+        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-8"])
 
     def test_a_player_paused_on_a_hot_cue_of_the_djs_starts_with_it(self):
         here = round(64 * 60000 / 128)
@@ -306,12 +314,14 @@ class Recording(unittest.TestCase):
     def test_a_made_hot_cue_a_model_cannot_delete_is_listed(self):
         net = Prolink(World())
         with patch.object(Prolink, "extra_buttons", staticmethod(lambda device: ["hot-cue-%d" % k for k in range(1, 9)])):
-            scenario, _ = self.moved_then_played(cues=[])
-        self.assertNotIn("hot-cue-delete-8", [x for _, _, x in actions(scenario)])
-        left = [x for x in scenario["steps"] if isinstance(x.get("made_cue"), dict)]
-        self.assertEqual(left[0]["made_cue"], {"player": 2, "slot": 8, "rbid": 99})
-        self.assertIn("clear hot cue H of track 99 by hand", left[0]["text"])
-        self.assertIn((False, left[0]["text"]), net.check_steps(scenario["steps"]))
+            scenario, presses = self.moved_then_played(cues=[], then=self.moved_on)
+        self.assertEqual(presses, ["hot-cue-8", "hot-cue-7"])           # H stays: the next is another pad
+        left = [x["text"] for x in scenario["steps"] if "clear hot cue" in x.get("text", "")]
+        self.assertEqual(len(left), 2)
+        self.assertEqual(sorted(text.split()[5] for text in left), ["G", "H"])
+        for text in left:
+            self.assertIn((False, text), net.check_steps(scenario["steps"]))
+        self.assertEqual(clearing(scenario)["steps"], [])
 
     def test_the_first_play_keeps_its_target_when_recording_begins_on_that_cue(self):
         s = Session()

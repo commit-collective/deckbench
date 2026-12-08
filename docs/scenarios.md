@@ -125,10 +125,11 @@ to a place that is no hot cue, scratching. Pitch moves and ejects are noted too.
 A player paused or cued somewhere that no hot cue keeps, with Player control on, gets one: after it stands still for
 a moment, Deckbench presses an empty hot cue pad there, from H down, never one the DJ uses. The pad is pressed on the
 player during the recording, so the deck stores that exact place. The replay loads the track with it and presses that
-hot cue at the moment of PLAY. A hot cue made for a place the player left without playing is deleted at once. One
-that was played from is deleted by the replay just after, on the three models with pads. On another model it is
-listed before the replay, for the owner to clear. A start from such a place on a model without pads, or with Player
-control off, is listed too, to be started by hand.
+hot cue at the moment of PLAY. The hot cue stays on the player, so the scenario replays as often as wanted, and the
+check before a replay lists each one. When done with the scenario, `python -m deckbench.mixrecord --clear mix.json`
+makes the scenario that deletes them: run it like any other. A hot cue made for a place the player left without
+playing is deleted at once. A start from such a place on a model without pads, or with Player control off, is listed
+before the replay, to be started by hand.
 
 A track's title and artist go with its load when the bench has read them (Read track info, or a player's card). When a
 mixer on the link reports which channels are on air, each change is noted too, "player 2 on air", for bringing its

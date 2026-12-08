@@ -2,6 +2,7 @@
 """Recording what the real players do during a mix, as a scenario that plays it again on them.
 
     python -m deckbench.mixrecord CAPTURE.json [--out mix.json]
+    python -m deckbench.mixrecord --clear mix.json [--out clear.json]
 
 While a recording runs, every status of a real player (not the bench's own decks, not the device under test) is compared
 with the one before. What changed becomes an event: a track loaded, PLAY, a pause, CUE (pressed, or held for a while),
@@ -24,8 +25,10 @@ time.
 
 Where a player stands still, paused or at its cue, on no hot cue of the DJ's, the recorder presses an empty hot cue pad
 of that player (the last one first), so the track keeps that exact place. The replay presses that hot cue for the PLAY
-that follows, as for a PLAY from a hot cue of the DJ's, and deletes it after. A cue made for a place the player left
-without playing is deleted at once. A player that cannot keep a place so is started by hand where it must.
+that follows, as for a PLAY from a hot cue of the DJ's. The cue stays, so the scenario replays as often as wanted, and
+its step says `made_cue`. `--clear` makes the scenario that deletes them, for when the owner is done with it. A cue
+made for a place the player left without playing is deleted at once. A player that cannot keep a place so is started
+by hand where it must.
 """
 import argparse
 import json
@@ -40,6 +43,7 @@ from .protocols.prolink import Prolink
 
 RUNNING = ("playing", "looping")
 HELD = ("cue playing", "cue scratching")
+PADS = "ABCDEFGH"        # the hot cue pads' letters, 1 to 8
 SLOT_NAMES = {2: "sd", 3: "usb"}     # what a player can be told to load from: another player's (1 to 6) SD or USB
 JOINED = 1.5            # a player first heard this many seconds into a recording joined the link then
 SETUP = 12.0            # the setup's seconds before the first recorded event, with loads to wait for
@@ -418,20 +422,21 @@ def build(players, events, name, titles=None):
         steps.append({"at": round(at, 2), "do": "log", "text": text})
         return steps[-1]
 
-    def made_cue(at, n, d, p):
-        """The hot cue the recorder made for a PLAY: deleted after it plays, or noted for clearing by hand."""
-        delete = "hot-cue-delete-%d" % d["made"]
-        if delete in Prolink.extra_buttons({"name": p.get("name") or ""}):
-            actions.append((round(at + 1.0, 2), {"do": "player", "player": n, "press": delete, "made_cue": True,
-                                                 "only_if": {**d["track"]}}, None, 0))
-        else:
-            left(at, n, {"slot": d["made"], "track": tuple(d["track"][k] for k in ("source", "slot", "rbid"))})
+    def made_cue(at, n, d):
+        """The hot cue the recorder made for a PLAY: it stays on the player, for the next replay too. One that the model
+        cannot delete is noted for clearing by hand."""
+        source, slot, rbid = (d["track"][k] for k in ("source", "slot", "rbid"))
+        if "hot-cue-delete-%d" % d["made"] not in Prolink.extra_buttons({"name": players[n].get("name") or ""}):
+            return left(at, n, {"slot": d["made"], "track": (source, slot, rbid)})
+        steps.append({"at": round(at, 2), "do": "log", "made_cue": {"player": n, "pad": d["made"], **d["track"]},
+                      "text": "player %d starts from hot cue %s of %s, which Deckbench made: it stays after the replay"
+                              % (n, PADS[d["made"] - 1], track(rbid, named(source, slot, rbid)))})
 
     def left(at, n, made):
         source, slot, rbid = made["track"]
         step = note(at, "player %d: clear hot cue %s of %s by hand: Deckbench made it" % (
-            n, "ABCDEFGH"[made["slot"] - 1], track(rbid, named(source, slot, rbid))))
-        step["made_cue"] = {"player": n, "slot": made["slot"], "rbid": rbid}
+            n, PADS[made["slot"] - 1], track(rbid, named(source, slot, rbid))))
+        step["by_hand"] = step["text"]
 
     def by_hand(at, n, d, first_play, play):
         """A PLAY from a place no hot cue keeps, after a load or a move: the owner puts the player there."""
@@ -543,7 +548,7 @@ def build(players, events, name, titles=None):
                 del step["inferred"]
             actions.append(on_beat(at, step, d.get("on")) + (confirm, 2))
             if d.get("made"):
-                made_cue(at, n, d, players[n])
+                made_cue(at, n, d)
         elif kind == "load":
             title = named(d["source"], d["slot"], d["rbid"])
             if not loadable(d["source"], d["slot"]):
@@ -709,16 +714,47 @@ def from_capture(packets, name=None):
     return recorder.stop(name or "Mix from a capture")
 
 
+def clearing(scenario, name=None):
+    """The scenario that deletes the hot cues a recording made (its `made_cue` steps): each player, stopped, loads each
+    track that has one and deletes its pads."""
+    made = {}
+    for step in scenario.get("steps", ()):
+        cue = step.get("made_cue")
+        if isinstance(cue, dict):
+            key = (int(cue["player"]), cue["source"], cue["slot"], cue["rbid"])
+            made.setdefault(key, set()).add(int(cue["pad"]))
+    steps, at = [], 0.0
+    for n in sorted({key[0] for key in made}):
+        steps.append({"at": at, "do": "expect_player", "player": n, "match": {"online": True, "play": False},
+                      "within": 2, "required": True})
+    for (n, source, slot, rbid), pads in sorted(made.items()):
+        at += 1.0
+        steps.append({"at": at, "do": "player", "player": n, "load": rbid, "source": source, "slot": slot_of(slot)})
+        steps.append({"at": at, "do": "expect_player", "player": n, "match": {"rbid": rbid}, "within": 10,
+                      "required": True})
+        for pad in sorted(pads):
+            at += 0.5
+            steps.append({"at": at, "do": "player", "player": n, "press": "hot-cue-delete-%d" % pad,
+                          "only_if": {"source": source, "slot": slot, "rbid": rbid}})
+    return {"name": name or "Clear the hot cues of %s" % scenario.get("name", "a recording"), "steps": steps}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("capture", help="a capture of the link: Export capture's JSON, or --capture's JSON Lines")
+    parser.add_argument("capture", help="a capture of the link: Export capture's JSON, or --capture's JSON Lines. "
+                                        "With --clear, a scenario a recording made")
+    parser.add_argument("--clear", action="store_true", help="make the scenario that deletes the hot cues it made")
     parser.add_argument("--out", help="write the scenario there instead of printing it")
     parser.add_argument("--name", help="the scenario's name")
     args = parser.parse_args()
     from .capture import read_capture
     try:
-        scenario = from_capture(read_capture(args.capture), args.name)
-    except (OSError, ValueError, TypeError) as error:
+        if args.clear:
+            with open(args.capture, encoding="utf-8") as f:
+                scenario = clearing(json.load(f), args.name)
+        else:
+            scenario = from_capture(read_capture(args.capture), args.name)
+    except (OSError, ValueError, TypeError, KeyError) as error:
         parser.error(str(error))
     text = json.dumps(scenario, indent=1)
     if args.out:
