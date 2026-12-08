@@ -168,18 +168,15 @@ def serve(world, host="127.0.0.1", port=8750, allow_origins=(), token=None, trac
     share_lock = threading.Lock()
     runner = Runner(world)
     journal = Journal()
-    def press(number, button):
-        """A hot cue pad the recorder presses to keep a place: one the player refuses is a problem of the take."""
-        ok, message = world.protocol_action("player", {"player": number, "press": button})
-        if not ok:
-            mix.refused(number, button, message)
+    def press(number, button, guard=None):
+        """A hot cue pad the recorder presses, with its guard: (ok, message)."""
+        return world.protocol_action("player", {"player": number, "press": button, "guard": guard})
 
     mix = MixRecorder(titles=lambda source, slot, rbid: next(
         (found for found in (p.known_track(source, slot, rbid) for p in world.protocols if hasattr(p, "known_track"))
          if found), None), analysis=lambda source, slot, rbid: next(
         (found for found in (p.known_analysis(source, slot, rbid) for p in world.protocols if hasattr(p, "known_analysis"))
-         if found), None), press=lambda number, button: threading.Thread(
-        target=press, args=(number, button), daemon=True).start())
+         if found), None), press=press)
     mutation_lock = threading.RLock()
     folder = tracks or upload_store.default_dir()
 

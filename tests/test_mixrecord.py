@@ -4,7 +4,8 @@ import unittest
 from unittest.mock import patch
 
 from deckbench.core import Deck, World
-from deckbench.mixrecord import MixRecorder, build, clearing, from_capture
+from deckbench.mixrecord import MixRecorder, build, clearing, cue_landing, from_capture, precise, problem_of
+from deckbench.mixinfer import place_of
 from deckbench.protocols import transport
 from deckbench.protocols.prolink import Ports, Prolink
 from deckbench.scenario import Scenario, ScenarioError
@@ -62,7 +63,7 @@ class Session:
         self.net = Prolink(world)
         self.monitor = self.net.monitor
         self.now = 100.0
-        self.recorder = MixRecorder(clock=lambda: self.now)
+        self.recorder = MixRecorder(clock=lambda: self.now, spawn=lambda run: run())     # presses sent at once
         self.monitor.mix = self.recorder
         self.recorder.start()
 
@@ -90,16 +91,24 @@ GRID = [[round(i * 60000 / 128), i % 4 + 1, 12800] for i in range(600)]
 
 
 def pads(s, player, cues=()):
-    """Player control on: the recorder knows the track's hot cues and presses pads, which the player keeps."""
+    """Player control on: the recorder knows the track's hot cues, read as each status comes, and presses pads, which
+    the player keeps. A press goes only if its guard holds, as the bench checks it."""
     cues, presses = [dict(c) for c in cues], []
 
-    def press(number, button):
-        presses.append(button)
+    def press(number, button, guard=None):
         slot = int(button.rsplit("-", 1)[1])
+        there = [c for c in cues if c["slot"] == slot]
+        if guard is not None and (bool(there) if guard.get("empty") else
+                                  not any(abs(c["ms"] - guard["ms"]) <= 1 for c in there)):
+            return False, "pad %d left as it is" % slot
+        presses.append(button)
         cues[:] = [c for c in cues if c["slot"] != slot]
-        if "delete" not in button:
-            cues.append({"slot": slot, "ms": round((player.beat - 1) * 60000 / 128), "loop": False})
-    s.recorder.analysis = lambda *track: {"grid": GRID, "cues": list(cues)}
+        if "delete" not in button:                          # where it stands: what it said, else a hair before its beat
+            p = s.recorder.players[number]
+            ms = p["still"][0] if p.get("still") else round(place_of(p["last"]) * 60000 / 128) - 5
+            cues.append({"slot": slot, "ms": ms, "loop": False})
+        return True, "sent"
+    s.recorder.analysis = lambda *track: {"grid": GRID, "cues": list(cues), "cues_at": s.now}
     s.recorder.press = press
     return presses
 
@@ -178,6 +187,8 @@ class Recording(unittest.TestCase):
         s.wait(1, one)
         one.track, one.state, one.beat = (0, 0, 0), "no track", 0
         s.wait(1, one)
+        live = " / ".join(s.recorder.snapshot()["problems"])
+        self.assertIn("jumped from beat 11 to 75 in a way Deckbench cannot tell", live)     # once it has settled
         scenario = s.recorder.stop()
         Recording.assertDraft(self, scenario, "jumped from beat 11 to 75 in a way Deckbench cannot tell",
                               "set a loop Deckbench cannot tell", "left its loop in a way Deckbench cannot tell")
@@ -261,7 +272,8 @@ class Recording(unittest.TestCase):
         self.assertEqual(start["only_if"]["play"], False)
         self.assertNotIn("notes", scenario)
         made = next(x for x in scenario["steps"] if isinstance(x.get("made_cue"), dict))
-        self.assertEqual(made["made_cue"], {"player": 2, "pad": 8, "source": 2, "slot": 3, "rbid": 99})
+        self.assertEqual(made["made_cue"], {"player": 2, "pad": 8, "source": 2, "slot": 3, "rbid": 99,
+                                            "ms": round(65 * 60000 / 128) - 5})       # where the player set it
         self.assertIn((True, made["text"]), Prolink(World()).check_steps(scenario["steps"]))
         clear = clearing(scenario)
         Scenario(clear)
@@ -347,11 +359,10 @@ class Recording(unittest.TestCase):
                 pads(s, one, [])
                 presses = []
 
-                def press(number, button):
-                    presses.append(button)
-                    if refused:                                     # the bench was told no
-                        s.recorder.refused(number, button, "Player control is off")
-                s.recorder.press = press                            # either way, the cue is not there
+                def press(number, button, guard=None):
+                    presses.append(button)                          # either way, the cue is not there
+                    return (False, "Player control is off") if refused else (True, "sent")
+                s.recorder.press = press
                 one.track, one.state, one.beat = (2, 3, 99), "cued", 1
                 s.hear(one)
                 s.wait(2, one)
@@ -360,9 +371,9 @@ class Recording(unittest.TestCase):
                 one.state = "playing"
                 s.wait(1, one)
                 scenario = s.recorder.stop()
-                self.assertEqual(presses, ["hot-cue-8"] if refused else ["hot-cue-8", "hot-cue-delete-8"])
+                self.assertEqual(presses, ["hot-cue-8"])            # never deleted: it may be a cue of the DJ's
                 self.assertDraft(scenario, "did not take hot cue H that Deckbench pressed (Player control is off)"
-                                 if refused else "PLAY from hot cue H, which the player did not keep")
+                                 if refused else "did not keep hot cue H that Deckbench pressed")
 
     def test_a_hot_cue_set_during_the_recording_is_a_draft(self):
         s = Session()
@@ -480,6 +491,184 @@ class Recording(unittest.TestCase):
         self.assertEqual(scenario["name"], "from a capture")
         self.assertEqual([(player, action) for _, player, action in actions(scenario)],
                          [(2, "load 99"), (2, "play-pause")])
+
+
+class Safety(unittest.TestCase):
+    """Deckbench never deletes or reuses a pad it cannot prove it made, on that track, at that position."""
+
+    def made_on(self, s, one, stale=False):
+        """Loaded, cued on beat 66 long enough for a pad there: the pads pressed. A `stale` cue list is never read
+        again."""
+        presses = pads(s, one, [])
+        if stale:
+            read, at = s.recorder.analysis, s.now
+            s.recorder.analysis = lambda *track: dict(read(*track), cues_at=at)
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+        s.hear(one)
+        s.wait(2, one)
+        one.beat = 65
+        s.wait(2, one)
+        return presses
+
+    def test_a_pad_on_the_track_before_is_never_deleted_on_the_next(self):
+        s = Session()
+        one = Player(2)
+        presses = self.made_on(s, one)
+        one.track, one.beat = (2, 3, 100), 1                         # another track, before any PLAY
+        s.wait(2, one)
+        scenario = s.recorder.stop()
+        self.assertEqual(presses, ["hot-cue-8"])                    # nothing sent to the new track
+        delete = [x for x in scenario["clear"]["steps"] if x.get("press") == "hot-cue-delete-8"]
+        self.assertEqual(delete[0]["only_if"], {"source": 2, "slot": 3, "rbid": 99})
+        self.assertEqual(delete[0]["guard"]["ms"], round(65 * 60000 / 128) - 5)
+        self.assertNotIn("cleared", scenario)
+
+    def test_a_pad_the_dj_set_after_the_list_was_read_is_not_taken(self):
+        s = Session()
+        one = Player(2)
+        presses = pads(s, one, [])
+        s.recorder.analysis = lambda *track: {"grid": GRID, "cues": [], "cues_at": 0.0}     # an old list
+        sent = []
+
+        def press(number, button, guard=None):                      # H holds the DJ's cue: the guard says no
+            sent.append(button)
+            return (False, "pad 8 holds a hot cue now") if guard.get("empty") else (True, "sent")
+        s.recorder.press = press
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+        s.hear(one)
+        s.wait(2, one)
+        one.beat = 65
+        s.wait(2, one)
+        one.state = "playing"
+        s.wait(1, one)
+        scenario = s.recorder.stop()
+        self.assertEqual(sent, ["hot-cue-8"])                       # refused by the bench, never deleted
+        Recording.assertDraft(self, scenario, "did not take hot cue H that Deckbench pressed (pad 8 holds a hot cue "
+                                              "now)")
+        self.assertFalse(presses)
+
+    def test_the_bench_sends_a_guarded_press_only_on_the_pad_it_names(self):
+        net = Prolink(World())
+        device = {"number": 2, "status": {"source": 2, "slot": 3, "rbid": 99}}
+        key = ("169.254.1.2", 2, "mac", 3, 99, "waveform")
+        sender = type("Sender", (), {"address": "169.254.1.9", "number": 4})()
+        guard = {"source": 2, "slot": 3, "rbid": 99, "pad": 8, "ms": 30464}
+        with patch.object(net, "wave_key", return_value=(key, sender, {"ip": "169.254.1.2"}, None)), \
+                patch("deckbench.waveforms.read_track_cues") as read:
+            for cues, ok in (([{"slot": 8, "ms": 30464, "loop": False}], True),
+                             ([{"slot": 8, "ms": 61000, "loop": False}], False),     # a cue set there since
+                             ([], False)):
+                read.return_value = cues
+                self.assertEqual(net.guarded(device, "hot-cue-delete-8", guard)[0], ok)
+            read.return_value = [{"slot": 8, "ms": 61000, "loop": False}]
+            self.assertFalse(net.guarded(device, "hot-cue-8", {**guard, "empty": True})[0])
+            read.return_value = []
+            self.assertTrue(net.guarded(device, "hot-cue-8", {**guard, "empty": True})[0])
+            other = {"number": 2, "status": {"source": 2, "slot": 3, "rbid": 100}}
+            self.assertFalse(net.guarded(other, "hot-cue-delete-8", guard)[0])         # another track loaded
+            read.side_effect = OSError("no answer")
+            self.assertFalse(net.guarded(device, "hot-cue-delete-8", guard)[0])
+
+    def test_a_pad_set_after_play_began_is_not_kept(self):
+        s = Session()
+        one = Player(2)
+        later = []
+        s.recorder.spawn = later.append                             # the press is late on the network
+        presses = self.made_on(s, one)
+        one.state = "playing"
+        s.wait(2, one)
+        for run in later:                                           # it reaches the player 4 beats on
+            run()
+        s.wait(1, one)
+        scenario = s.recorder.stop()
+        self.assertEqual(presses, ["hot-cue-8"])                    # set elsewhere: left as it is
+        Recording.assertDraft(self, scenario, "PLAY from hot cue H, which the player set somewhere else than where "
+                                              "it stood")
+        self.assertNotIn("cleared", scenario)
+
+    def test_a_pad_never_seen_on_the_player_is_not_kept(self):
+        s = Session()
+        one = Player(2)
+        presses = self.made_on(s, one, stale=True)
+        one.state = "playing"
+        s.wait(1, one)
+        scenario = s.recorder.stop()
+        self.assertEqual(presses, ["hot-cue-8"])
+        Recording.assertDraft(self, scenario, "hot cue H that Deckbench pressed was not seen on the player before Stop",
+                              "PLAY from hot cue H before the player was seen to set it there")
+
+    def test_stop_says_only_the_pads_it_deleted(self):
+        def played_then_paused_elsewhere(s, one):
+            one.state = "playing"
+            s.wait(1, one)
+            one.state = "paused"
+            s.wait(1, one)
+            one.beat = 129
+            s.wait(1, one)
+        scenario, presses = Recording.cued_then_played(self, cues=[], then=played_then_paused_elsewhere)
+        self.assertEqual(scenario["cleared"], ["player 2: hot cue H"])
+        self.assertNotIn("clear", scenario)
+        s = Session()
+        one = Player(2)
+        presses = self.made_on(s, one)
+        one.state = "playing"
+        s.wait(1, one)
+        one.state = "searching"                                     # a draft
+        s.wait(1, one)
+        s.recorder.press = lambda number, button, guard=None: (False, "Player control is off")
+        scenario = s.recorder.stop()
+        self.assertEqual(presses, ["hot-cue-8"])
+        self.assertNotIn("cleared", scenario)
+        delete = scenario["clear"]["steps"][-1]
+        self.assertEqual((delete["press"], delete["guard"]["pad"]), ("hot-cue-delete-8", 8))
+
+    def test_a_cue_before_the_first_beat_is_checked_by_its_track(self):
+        track = {"source": 2, "slot": 3, "rbid": 99}
+        self.assertEqual(cue_landing({"track": track, "press": "hot-cue-1", "cue_beat": None}), track)
+
+    def test_a_cdj3000_jogged_within_a_beat_while_paused_is_a_draft(self):
+        s = Session()
+        one = Player(2, b"CDJ-3000")
+        pads(s, one, [])
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+        s.hear(one)
+        s.wait(1, one)
+        one.state = "playing"
+        s.wait(2, one)
+        one.state, one.beat = "paused", 9
+        for at in (3800, 4000):                                     # 200 ms on, the same beat
+            for _ in range(5):
+                s.now = round(s.now + 0.2, 3)
+                s.recorder.position(2, at, 0.0, s.now - 0.03)
+                s.recorder.position(2, at, 0.0, s.now)
+                s.hear(one)
+        one.state = "playing"
+        s.wait(1, one)
+        Recording.assertDraft(self, s.recorder.stop(), "player 2: PLAY from beat 9, moved to while paused")
+
+    def test_two_jumps_close_together_each_take_their_own_landing(self):
+        track = {"source": 2, "slot": 3, "rbid": 99}
+        a, b = round(64 * 60000 / 128) + 200, round(200 * 60000 / 128) + 200
+        players = {2: {"name": "CDJ-3000", "landings": [(10.02, a), (10.07, b)]}}
+        events = [(10.0, 2, "jump", {"track": track, "from": 9, "to": 65}),
+                  (10.05, 2, "jump", {"track": track, "from": 65, "to": 201}),
+                  (20.0, 2, "jump", {"track": track, "from": 300, "to": 65, "press": "hot-cue-1", "cue_beat": 64.4})]
+        players[2]["landings"].append((20.0, a + 100))              # 100 ms past the cue: not it
+        data = {"grid": GRID, "cues": [{"slot": 1, "ms": a, "loop": False}, {"slot": 2, "ms": b, "loop": False}]}
+        precise(players, events, lambda *key: data)
+        self.assertEqual([d.get("press") for _, _, _, d in events], ["hot-cue-1", "hot-cue-2", None])
+
+    def test_a_press_the_replay_cannot_do_again_is_a_draft(self):
+        track = {"source": 2, "slot": 3, "rbid": 99}
+        first = {(2, 3, 99): {1}}
+        self.assertIn("set during the recording", problem_of("button", {"track": track, "press": "hot-cue-3"},
+                                                             {}, first, {}, final=False))
+        self.assertIsNone(problem_of("button", {"track": track, "press": "hot-cue-1"}, {}, first, {}))
+        self.assertIn("deleted hot cue A from Deckbench", problem_of(
+            "button", {"track": track, "press": "hot-cue-delete-1"}, {}, first, {}, final=False))
+        resize = {"track": track, "of": {"press": "beat-loop-2"}}
+        self.assertIn("resized a loop", problem_of("loop_resize", resize, {}, first, {}))
+        self.assertIsNone(problem_of("loop_resize", dict(resize, press="loop-double"), {}, first, {}))
 
 
 class Limits(unittest.TestCase):

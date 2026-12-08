@@ -40,7 +40,7 @@ import json
 import threading
 import time
 
-from .mixinfer import BUTTON_STATUS_WINDOW, CUE_MS, Follower, hot_cue_at, place_of
+from .mixinfer import BUTTON_STATUS_WINDOW, CUE_MS, CUE_NEAR, Follower, grid_beat, hot_cue_at, place_of
 from .protocols import transport as player_transport
 from .protocols.monitor import model_title
 from .protocols.transport import BEAT_LOOPS, HOT_CUES, BEAT_JUMPS
@@ -59,22 +59,31 @@ MARK_SETTLE = 0.4       # seconds a stopped player stands in one place before a 
 STATUS_LAG = 0.1        # a status says a player started about this long after PLAY was pressed (they come each 0.2 s)
 STILL_MS = 5            # a CDJ-3000's position that moves less than this from one packet to the next stands still
 LANDED_MS = 150         # a playing CDJ-3000's position this far from where it would be has jumped there
+SETTLED = 3.0           # seconds after which what the inference made of an event is settled, unless it still follows it
 
 
 class MixRecorder:
     """Keeps the changes of the real players between `start` and `stop`. `observe` is called with each status."""
 
-    def __init__(self, clock=time.time, titles=None, analysis=None, press=None):
+    def __init__(self, clock=time.time, titles=None, analysis=None, press=None, spawn=None):
         self.clock = clock
-        self.press = press          # (number, button): presses a pad of a real player, not recorded. None: never
-        self.analysis = analysis    # (source, slot, rbid): the track's grid and hot cues the bench read, or None
+        # (number, button, guard): presses a pad of a real player, not recorded, and says (ok, message). None: never.
+        # `guard` names the track and pad: the bench sends a set only to an empty pad, a delete only to a cue at `ms`
+        self.press = press
+        self.spawn = spawn or (lambda run: threading.Thread(target=run, daemon=True).start())
+        # (source, slot, rbid): the track's grid and hot cues the bench read ({"grid", "cues", "cues_at"}), or None.
+        # `cues_at` is when the bench asked for that cue list, on the recorder's clock
+        self.analysis = analysis
         self.titles = titles        # (source, slot, rbid): what the bench read of that track ({"title", "artist"}), or None
         self.lock = threading.Lock()
         self.began = None
         self.players = {}           # number: {"model", "first", "first_t", "last", "last_t", "hold", "pitch"}
         self.events = []            # (t, number, kind, details)
         self.made = {}              # (source, slot, rbid): the hot cue pads the recorder made on that track
-        self.pads = {}              # (track, pad): {"player", "track", "slot", "place", "ms", "kept"} of each made pad
+        # (track, pad): each pad the recorder pressed, {"player", "track", "slot", "place", "ms", "kept", "state"}.
+        # Its state is "pressed" until a cue list read after the press shows it where the player stood, then "ours",
+        # with the cue's own `cue_ms`: only then may the recorder delete it or play from it
+        self.pads = {}
         self.first_cues = {}        # track: the DJ's hot cue pads when the recording first knew its cues
         self.problems = []          # (t, text): what the recording cannot replay exactly
 
@@ -86,15 +95,40 @@ class MixRecorder:
         with self.lock:
             self.began = self.clock() if now is None else now
             self.players, self.events, self.made, self.pads = {}, [], {}, {}
-            self.first_cues, self.problems, self.swept = {}, [], 0
+            self.first_cues, self.problems, self.swept, self.unsettled = {}, [], 0, []
 
     def observe(self, number, name, st, now):
         """A status of player `number`, whose device name is `name` (the monitor's status dict), heard at `now`."""
         presses = []
         with self.lock:
             self._observe(number, name, st, now, presses)
-        for button in presses:
-            self.press(number, button)
+        if presses:                                     # in their order, away from the status handler
+            self.spawn(lambda: [self._send(number, button, guard) for button, guard in presses])
+
+    def _send(self, number, button, guard):
+        """One press of the recorder's. One the player refuses is a problem of the take. A pad set waits to be seen."""
+        try:
+            ok, message = self.press(number, button, guard)
+        except Exception as error:                      # a press that failed must not stop the others
+            ok, message = False, str(error)
+        if not ok:
+            self.refused(number, button, message)
+            return
+        with self.lock:
+            pad = self.pads.get((guard["track"], guard["pad"])) if "delete" not in button else None
+            if self.began is not None and pad is not None and pad["state"] == "pressed":
+                pad["sent"] = self.clock() - self.began
+
+    @staticmethod
+    def guard(pad, button):
+        """What the bench checks on the player before it sends one of the recorder's presses on `pad`."""
+        source, slot, rbid = pad["track"]
+        guard = {"track": pad["track"], "source": source, "slot": slot, "rbid": rbid, "pad": pad["slot"]}
+        if "delete" in button:
+            guard["ms"] = pad["cue_ms"]
+        else:
+            guard["empty"] = True
+        return button, guard
 
     def _observe(self, number, name, st, now, presses):
         if self.began is None or not number or st.get("state") == "loading":
@@ -108,14 +142,15 @@ class MixRecorder:
             elif st.get("state") in RUNNING:
                 self._lost(t, number, "was playing when the recording began: start the recording with every player "
                                       "stopped")
-            self._sweep()
+            self._sweep(t)
             return
         self._learn(p, p["last"])
         self._compare(number, p, p["last"], st, p["last_t"], t, presses)
         p["last"], p["last_t"] = dict(st), t
         self._know_cues(st)
+        self._confirm(number, p, st, t, presses)
         self._keep_place(number, p, st, t, presses)
-        self._sweep()
+        self._sweep(t)
         window = st.get("beat_window")
         if window and st.get("bar") and st.get("state") in RUNNING:     # its beat changed: when, and where in the bar
             p["beat_t"], p["beat_bar"] = (window[0] + window[1]) / 2.0 - self.began, st["bar"]
@@ -132,6 +167,9 @@ class MixRecorder:
             if last is not None:
                 if abs(ms - last[0]) < STILL_MS:
                     p["still"] = (ms, t)
+                    if p.get("parked") is not None and p.get("parked_ms") is None \
+                            and p["last"].get("state") not in RUNNING:
+                        p["parked_ms"] = ms             # where it stopped, to the millisecond
                 elif p["last"].get("state") in RUNNING:
                     expected = last[0] + (t - last[1]) * 1000.0 * (1 + (pitch or 0) / 100.0)
                     if abs(ms - expected) > LANDED_MS:
@@ -145,14 +183,28 @@ class MixRecorder:
         if all(text != known for _, known, _ in self.problems):
             self.problems.append((t, text, event))
 
-    def _sweep(self):
-        """The problems the events kept since the last look say at once (the moves the inference may still explain
-        wait for the end)."""
-        for t, n, kind, d in self.events[self.swept:]:
+    def _sweep(self, now):
+        """The problems of the events kept since the last look, said at once. A move the inference may still explain
+        is judged once it has settled: SETTLED seconds on, when the follower no longer works on it."""
+        for i in range(self.swept, len(self.events)):
+            t, n, kind, d = self.events[i]
             what = problem_of(kind, d, self.players.get(n) or {}, self.first_cues, self.made, final=False)
             if what:
                 self._lost(t, n, what, event=True)
-        self.swept = len(self.events)
+            self.unsettled.append(i)
+        self.swept, waiting = len(self.events), []
+        for i in self.unsettled:
+            t, n, kind, d = self.events[i]
+            p = self.players.get(n) or {}
+            if now - t < SETTLED or (p.get("follower") is not None and p["follower"].working_on(d)):
+                waiting.append(i)
+                continue
+            if self.analysis:
+                precise(self.players, [self.events[i]], self.analysis, self.made)
+            what = problem_of(kind, d, p, self.first_cues, self.made)
+            if what:
+                self._lost(t, n, what, event=True)
+        self.unsettled = waiting
 
     def _know_cues(self, st):
         """The DJ's hot cues of a track when the recording first knows them: one set after that is not replayed."""
@@ -170,19 +222,69 @@ class MixRecorder:
             if self.began is None or p is None:
                 return
             t = max(0.0, self.clock() - self.began)
+            if button in (p.get("pressing") or ()):     # never sent: a DJ's press of it is the DJ's
+                p["pressing"].remove(button)
             slot = int(button.rsplit("-", 1)[1])
             made = p.get("made")
             if "delete" in button:
                 self._lost(t, number, "did not delete hot cue %s that Deckbench made (%s): clear it by hand"
                            % (PADS[slot - 1], message))
                 return
-            if made is not None and made["slot"] == slot:
-                p["made"] = None
-                self.made.get(made["track"], set()).discard(slot)
-                self.pads.pop((made["track"], slot), None)
+            for key, pad in list(self.pads.items()):    # never set: the pad is not the recorder's
+                if pad["player"] == number and pad["slot"] == slot and pad["state"] == "pressed":
+                    self._forget(pad)
+                    if made is pad:
+                        p["made"] = None
             p["why"] = "the player did not take hot cue %s (%s)" % (PADS[slot - 1], message)
-            self._lost(t, number, "did not take hot cue %s that Deckbench pressed (%s): turn Player control on "
-                                  "before recording" % (PADS[slot - 1], message))
+            self._lost(t, number, "did not take hot cue %s that Deckbench pressed (%s)%s" % (
+                PADS[slot - 1], message, ": turn Player control on before recording" if "control" in message else ""))
+
+    def _forget(self, pad):
+        """A pad that is not the recorder's after all: it never deletes or plays from it."""
+        self.pads.pop((pad["track"], pad["slot"]), None)
+        self.made.get(pad["track"], set()).discard(pad["slot"])
+
+    def _confirm(self, number, p, st, t, presses):
+        """A pad the recorder pressed is its own once a cue list the bench asked for after the press has that pad where
+        the player stood (CUE_MS on a CDJ-3000, else its beat). One missing or elsewhere is not its own: forgotten,
+        never deleted, and a problem. An own pad the player has already left is deleted then."""
+        track = (st.get("source"), st.get("slot"), st.get("rbid"))
+        waiting = [pad for pad in self.pads.values() if pad["player"] == number and pad["track"] == track
+                   and pad["state"] == "pressed" and pad.get("sent") is not None]
+        data = self.analysis(*track) if waiting and self.analysis else None
+        if not data or "cues" not in data or data.get("cues_at") is None:
+            return
+        for pad in waiting:
+            if data["cues_at"] - self.began <= pad["sent"]:
+                continue                                # asked for before the press
+            letter = PADS[pad["slot"] - 1]
+            cue = next((c for c in data["cues"] if c["slot"] == pad["slot"]), None)
+            if cue is not None and stood_on(data, cue["ms"], pad["place"], pad["ms"]):
+                pad["state"], pad["cue_ms"] = "ours", cue["ms"]
+                if pad.get("play") is not None:
+                    pad["play"].pop("unconfirmed", None)
+                    pad["play"]["made_ms"] = cue["ms"]
+                if pad.get("left") and not pad["kept"]:
+                    self._abandon(pad, track, presses)
+                continue
+            self._forget(pad)
+            if p.get("made") is pad:
+                p["made"] = None
+            if cue is None:
+                p["why"] = "the player did not keep hot cue %s that Deckbench pressed" % letter
+                played = "PLAY from hot cue %s, which the player did not keep: turn Player control on before " \
+                         "recording" % letter
+                said = "did not keep hot cue %s that Deckbench pressed: turn Player control on before recording" % letter
+            else:
+                p["why"] = "the player set hot cue %s somewhere else than where it stood" % letter
+                played = "PLAY from hot cue %s, which the player set somewhere else than where it stood: wait a " \
+                         "moment at the cue before PLAY, and check that pad by hand" % letter
+                said = "set hot cue %s that Deckbench pressed somewhere else than where it stood: check that pad by " \
+                       "hand, Deckbench leaves it" % letter
+            if pad.get("play") is not None:             # said when that PLAY is judged
+                pad["play"]["lost"] = played
+            else:
+                self._lost(t, number, said)
 
     def _keep_place(self, number, p, st, t, presses):
         """A player that stands at its cue, on no hot cue of the DJ's, gets a hot cue there on an empty pad, from the
@@ -190,13 +292,13 @@ class MixRecorder:
         if st.get("state") in HELD:
             return                                      # CUE held: it goes back there when let go, or plays from there
         stopped = st.get("state") == "cued" and st.get("rbid")
+        track = (st.get("source"), st.get("slot"), st.get("rbid"))
         place = place_of(st) if stopped else None
         still = p.get("still")
         ms = still[0] if still is not None and still[1] >= t - 0.3 else None
         spot = p.get("spot")
-        if spot is not None and (place != spot["place"] or (ms is not None and spot["ms"] is not None
-                                                             and abs(ms - spot["ms"]) > CUE_MS)):
-            self._drop_made(p, presses)
+        if spot is not None and (place != spot["place"] or not same_ms(ms, spot["ms"])):
+            self._drop_made(p, presses, track)
             spot = p["spot"] = None
         if place is None:
             return
@@ -211,10 +313,10 @@ class MixRecorder:
         spot["done"], p["why"] = True, None
         if place == (p.get("loaded") or 0) and not p.get("played"):    # the replay's load puts it there too
             return
-        track = (st["source"], st["slot"], st["rbid"])
         buttons = Prolink.extra_buttons({"name": p.get("name") or ""})
         for pad in self.pads.values():                  # one of the recorder's, already played from there
-            if pad["track"] == track and pad["kept"] and pad["place"] == place and pad["player"] == number:
+            if (pad["track"] == track and pad["kept"] and pad["state"] == "ours" and pad["player"] == number
+                    and pad["place"] == place and same_ms(spot["ms"], pad["cue_ms"])):
                 p["made"] = pad
                 return
         if self.press is None:
@@ -228,7 +330,7 @@ class MixRecorder:
             p["why"] = "Deckbench has not read this track's hot cues"
             return
         made = self.made.setdefault(track, set())
-        if hot_cue_at(data, buttons, place, ms=ms, skip=made):
+        if hot_cue_at(data, buttons, place, ms=spot["ms"], skip=made):
             return                                      # one of the DJ's: the PLAY presses it
         taken = made | {cue["slot"] for cue in data["cues"]}
         free = [k for k in range(8, 0, -1) if "hot-cue-%d" % k in buttons and k not in taken]
@@ -237,44 +339,59 @@ class MixRecorder:
             return
         made.add(free[0])
         p["made"] = self.pads[(track, free[0])] = {"player": number, "track": track, "slot": free[0], "place": place,
-                                                  "ms": ms, "kept": False}
-        presses.append("hot-cue-%d" % free[0])
+                                                  "ms": spot["ms"], "kept": False, "state": "pressed", "sent": None}
+        # the bench sends it only if the pad is still empty on the player: the list here may be older than a DJ's cue
+        presses.append(self.guard(p["made"], "hot-cue-%d" % free[0]))
         p.setdefault("pressing", []).append("hot-cue-%d" % free[0])
 
-    def _drop_made(self, p, presses):
-        """The hot cue made where the player stood is not played from: deleted, where the model can."""
+    def _drop_made(self, p, presses, here):
+        """The hot cue made where the player stood is not played from: let go of, and deleted if it can be."""
         made, p["made"] = p.get("made"), None
-        if made is None or made["kept"]:
+        if made is not None and not made["kept"]:
+            self._abandon(made, here, presses, p)
+
+    def _abandon(self, pad, here, presses, p=None):
+        """A pad of the recorder's that no PLAY uses. Deleted only once it is known to be its own, and only while the
+        player has that track (`here`): one on another track is cleared when the recording stops, or by its `clear`."""
+        p = p or self.players[pad["player"]]
+        pad["left"] = True
+        if pad["state"] != "ours" or pad["track"] != here:
+            return                                      # deleted once seen, or at the end
+        delete = "hot-cue-delete-%d" % pad["slot"]
+        if delete not in Prolink.extra_buttons({"name": p.get("name") or ""}):
+            self.pads.pop((pad["track"], pad["slot"]), None)        # the pad stays taken: listed for clearing by hand
+            p.setdefault("left", []).append(pad)
             return
-        delete = "hot-cue-delete-%d" % made["slot"]
-        if delete in Prolink.extra_buttons({"name": p.get("name") or ""}):
-            self.made.get(made["track"], set()).discard(made["slot"])
-            self.pads.pop((made["track"], made["slot"]), None)
-            presses.append(delete)
-            p.setdefault("pressing", []).append(delete)
-        else:
-            p.setdefault("left", []).append(made)
+        self._forget(pad)
+        presses.append(self.guard(pad, delete))
+        p.setdefault("pressing", []).append(delete)
 
     def _start(self, number, p, place, was, t, detail, presses, stood=None):
-        """A PLAY from `place`, where the player stood `was` (cued or paused) at `stood` (its place_of). It plays from the recorder's hot cue
-        there, or one of the DJ's, or from where the replay puts it too. Anything else is a problem."""
+        """A PLAY from `place`, where the player stood `was` (cued or paused) at `stood` (its place_of). It plays from
+        the recorder's hot cue there, or one of the DJ's, or from where the replay puts it too. Anything else is a
+        problem. A pad the recorder pressed is played from only once a cue list shows it where the player stood."""
         made, p["spot"] = p.get("made"), None
         played, p["played"] = p.get("played"), True
-        if made is not None and made["place"] == (place if stood is None else stood) and was != "paused":
+        here = (detail["track"]["source"], detail["track"]["slot"], detail["track"]["rbid"])
+        if (made is not None and made["place"] == (place if stood is None else stood) and was != "paused"
+                and same_ms(detail["stood"].get("ms"), made["ms"])):
             p["made"], made["kept"] = None, True
             detail.update(press="hot-cue-%d" % made["slot"], cue_beat=made["place"], made=made["slot"])
             if made["ms"] is not None:
                 detail["stood"]["ms"] = made["ms"]
+            if made["state"] == "ours":
+                detail["made_ms"] = made["cue_ms"]
+            else:                                       # pressed, not seen yet: the next cue list decides
+                made["play"], detail["unconfirmed"] = detail, True
             return
-        self._drop_made(p, presses)
-        moved = p.get("parked") is not None and place != p["parked"]
+        self._drop_made(p, presses, here)
+        parked, ms = p.get("parked"), detail["stood"].get("ms")
+        moved = parked is not None and (place != parked or not same_ms(ms, p.get("parked_ms")))
         if place is None or not (moved or not played and place != (p.get("loaded") or 0)):
             return                                      # from where it loaded or stopped: the replay is there too
-        track = detail["track"]
-        key = (track["source"], track["slot"], track["rbid"])
-        data = self.analysis(*key) if self.analysis else None
+        data = self.analysis(*here) if self.analysis else None
         buttons = Prolink.extra_buttons({"name": p.get("name") or ""})
-        stood, ours = detail["stood"], self.made.get(key, set())
+        stood, ours = detail["stood"], self.made.get(here, set())
         cue = (hot_cue_at(data, buttons, None, ms=stood["ms"], skip=ours) if "ms" in stood
                else hot_cue_at(data, buttons, stood.get("beat", place), skip=ours))
         if cue and not cue["loop"]:
@@ -353,9 +470,9 @@ class MixRecorder:
             p["hold"] = None
             p["follower"].new_track()
             self._learn(p, st)
-            p["parked"] = place_of(st) if st["rbid"] and st.get("state") not in RUNNING else None
+            park(p, place_of(st) if st["rbid"] and st.get("state") not in RUNNING else None)
             p["loaded"] = p["parked"]
-            self._drop_made(p, presses)
+            self._drop_made(p, presses, key)      # on the track before: cleared at the end
             p["spot"], p["played"] = None, False
             if st["rbid"]:
                 add("load", rbid=st["rbid"], source=st["source"], slot=st["slot"], track_type=st.get("track_type"))
@@ -374,7 +491,7 @@ class MixRecorder:
                           "stood": {"state": "cued"}, "held": True}
                 self._start(number, p, place, "cued", at, detail, presses)
                 self.events.append((at, number, "play", detail))
-                p["parked"] = None
+                park(p, None)
             elif began is not None:
                 self.events.append((began, number, "cue_hold", {"seconds": round(t - began, 2)}))
         elif was not in RUNNING and now in RUNNING:
@@ -394,9 +511,9 @@ class MixRecorder:
             self._start(number, p, place, was, t, detail, presses, place_of(prev))
             self.events.append((t, number, "play", detail))
             p["follower"].started(prev, st, t, prev_t, detail)
-            p["parked"] = None
+            park(p, None)
         elif was in RUNNING and now not in RUNNING:
-            p["parked"] = place_of(st)
+            park(p, place_of(st), prev_t)
             if now == "cued":
                 add("cue")
             elif now == "paused":
@@ -406,7 +523,7 @@ class MixRecorder:
         elif was == "paused" and now == "cued":
             add("cue")      # a cue set where it was moved to: it is still parked where it stood before the move
         if p["parked"] is None and now not in RUNNING and st.get("rbid"):
-            p["parked"] = place_of(st)
+            park(p, place_of(st), prev_t)
         if now == "searching" and was != "searching":
             add("search")
         if was in RUNNING and now in RUNNING:
@@ -434,16 +551,30 @@ class MixRecorder:
                     "problems": [text for _, text, _ in sorted(self.problems, key=lambda x: x[0])]}
 
     def stop(self, name=None):
-        """Ends the recording: the scenario (a dict, with its `notes`). Nothing heard gives a scenario with no steps."""
-        presses = {}
+        """Ends the recording: the scenario (a dict, with its `notes`). Nothing heard gives a scenario with no steps.
+        The pads the recorder made that no PLAY keeps, and all of them in a draft, are deleted: its `cleared` says
+        which were, its `clear` scenario has those it could not delete now."""
+        seen = []                                       # (player, button, guard) the last cue lists allow
         with self.lock:
+            now = self.clock() - self.began if self.began is not None else 0.0
             for n, p in self.players.items():
                 self._learn(p, p["last"])
+                presses = []
+                self._confirm(n, p, p["last"], now, presses)
+                seen += [(n, button, guard) for button, guard in presses]
                 p["follower"].reset()
-                self._drop_made(p, presses.setdefault(n, []))
+                made, p["made"] = p.get("made"), None
+                if made is not None and not made["kept"]:
+                    made["left"] = True
             began, players, events, made = self.began, self.players, list(self.events), self.made
-            pads, first_cues = list(self.pads.values()), self.first_cues
+            first_cues = self.first_cues
             problems = [(t, text) for t, text, event in self.problems if not event]
+            for pad in self.pads.values():
+                if pad["state"] == "pressed":           # never seen: maybe there, maybe not, never deleted
+                    problems.append((now, "%s: player %d: hot cue %s that Deckbench pressed was not seen on the player "
+                                          "before Stop: clear it by hand if it is there"
+                                     % (clock(now), pad["player"], PADS[pad["slot"] - 1])))
+            own = [pad for pad in self.pads.values() if pad["state"] == "ours"]
             self.began = None
         if self.analysis:
             precise(players, events, self.analysis, made)
@@ -454,32 +585,49 @@ class MixRecorder:
                 problems.append((t, text))
         stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(began if began else time.time()))
         scenario = build(players, events, name or "Mix recorded %s" % stamp, self.titles)
-        later = []
-        if problems:                                    # a draft: the pads it made go
-            for pad in pads:
-                n = pad["player"]
-                st = (players.get(n) or {}).get("last") or {}
-                delete = "hot-cue-delete-%d" % pad["slot"]
-                if (st.get("source"), st.get("slot"), st.get("rbid")) == pad["track"] and delete in \
-                        Prolink.extra_buttons({"name": players[n].get("name") or ""}):
-                    presses.setdefault(n, []).append(delete)
-                else:
-                    later.append(pad)
+        cleared, later = [], []
+        for n, button, guard in seen:
+            if self._delete_now(n, button, guard):
+                cleared.append("player %d: hot cue %s" % (n, PADS[guard["pad"] - 1]))
+            else:
+                later.append({"player": n, "track": guard["track"], "slot": guard["pad"], "cue_ms": guard["ms"]})
+        for pad in own:                                 # a draft is not replayed: none of its pads is needed
+            if pad["kept"] and not problems:
+                continue
+            n, delete = pad["player"], "hot-cue-delete-%d" % pad["slot"]
+            p = players.get(n) or {}
+            if delete not in Prolink.extra_buttons({"name": p.get("name") or ""}):
+                continue                                # listed for clearing by hand already
+            st = p.get("last") or {}
+            here = (st.get("source"), st.get("slot"), st.get("rbid")) == pad["track"]
+            if here and self._delete_now(n, *self.guard(pad, delete)):
+                cleared.append("player %d: hot cue %s" % (n, PADS[pad["slot"] - 1]))
+            else:
+                later.append(pad)
+        if problems:
             scenario = dict(scenario, name="Draft: " + scenario["name"], draft=True,
                             problems=[text for _, text in sorted(problems, key=lambda x: x[0])])
-            if later:
-                scenario["clear"] = clear_pads(later, "Clear the hot cues of " + scenario["name"])
-        for n, buttons in presses.items():
-            for button in buttons:
-                self.press(n, button)
+        if cleared:
+            scenario["cleared"] = cleared
+        if later:
+            scenario["clear"] = clear_pads(later, "Clear the hot cues of " + scenario["name"])
         return scenario
+
+    def _delete_now(self, number, button, guard):
+        """One delete when the recording stops: whether the player was sent it."""
+        if self.press is None:
+            return False
+        try:
+            ok, _ = self.press(number, button, guard)
+        except Exception:                               # it stays in the `clear` scenario
+            return False
+        return ok
 
 
 def precise(players, events, analysis, made=None):
     """What the tracks' hot cues tell of the plays and moves, once the bench has read them. A PLAY from where a hot cue
     of the DJ's is becomes that hot cue, which plays from there. A move whose landing a CDJ-3000 said exactly is matched
-    to a hot cue within CUE_MS. A hot cue the recorder made that the player's cues do not have was not made: the PLAY
-    from it is a problem."""
+    to a hot cue within CUE_MS, and is no hot cue if none is that near."""
     made = made or {}
     for t, n, kind, d in events:
         p = players.get(n) or {}
@@ -489,19 +637,19 @@ def precise(players, events, analysis, made=None):
         data, ours = analysis(*key) or {}, made.get(key, set())
         buttons = Prolink.extra_buttons({"name": p.get("name") or ""})
         if kind == "jump":
-            landed = [(at, ms) for at, ms in p.get("landings", ()) if t - 1.5 <= at <= t + 0.1]
-            cue = hot_cue_at(data, buttons, None, ms=landed[-1][1], skip=ours) if landed else None
-            if cue and not cue["loop"] and not d.get("in_loop"):
-                d.update(press=cue["press"], cue_beat=cue["beat"], at=landed[-1][0])
+            landed = landing(p, t, d)
+            if landed is None or "cues" not in data or d.get("in_loop"):
+                continue
+            cue = hot_cue_at(data, buttons, None, ms=landed[1], skip=ours)
+            if cue and not cue["loop"]:
+                d.update(press=cue["press"], cue_beat=cue["beat"], at=landed[0])
                 d.pop("beat", None)
+            elif (d.get("press") or "").startswith("hot-cue-"):     # the beats said a cue, the milliseconds say not
+                for k in ("press", "cue_beat", "at", "beat"):
+                    d.pop(k, None)
             continue
         stood = d.get("stood") or {}
-        if d.get("made"):
-            if "cues" in data and not any(cue["slot"] == d["made"] for cue in data["cues"]):
-                d["lost"] = ("PLAY from hot cue %s, which the player did not keep: turn Player control on before "
-                             "recording" % PADS[d["made"] - 1])
-            continue
-        if d.get("press") or stood.get("state") not in ("cued", "paused"):
+        if d.get("made") or d.get("press") or stood.get("state") not in ("cued", "paused"):
             continue
         if "ms" in stood:
             cue = hot_cue_at(data, buttons, None, ms=stood["ms"], skip=ours)
@@ -512,6 +660,42 @@ def precise(players, events, analysis, made=None):
         if cue and not cue["loop"]:
             d.update(press=cue["press"], cue_beat=cue["beat"])
             d.pop("lost", None)
+
+
+def landing(p, t, d):
+    """Where a CDJ-3000 said it landed for a jump at `t`, (at, ms): the landing nearest to it in time, kept with the
+    jump so that one landing is never taken by two jumps. None if it said none."""
+    if "landing" not in d:
+        taken = p.setdefault("landed", set())
+        near = [(abs(at - t), at, ms) for at, ms in p.get("landings", ()) if t - 1.5 <= at <= t + 0.1
+                and (at, ms) not in taken]
+        d["landing"] = min(near)[1:] if near else None
+        if d["landing"] is not None:
+            taken.add(d["landing"])
+    return d["landing"]
+
+
+def park(p, place, since=None):
+    """Where player `p` stopped (its place_of), or None while it plays. On a CDJ-3000 also to the millisecond: where it
+    stood still since `since`, or the next place it says it stands still at."""
+    still = p.get("still")
+    p["parked"], p["parked_ms"] = place, None
+    if place is not None and since is not None and still is not None and still[1] >= since:
+        p["parked_ms"] = still[0]
+
+
+def same_ms(a, b):
+    """Two places in a track, in milliseconds, that are one by the CUE_MS rule. One that is not known is no answer."""
+    return a is None or b is None or abs(a - b) <= CUE_MS
+
+
+def stood_on(data, ms, place, spot_ms):
+    """Whether a cue at `ms` of a track (`data`, with its grid) is where a player stood: within CUE_MS of where a
+    CDJ-3000 said it stood (`spot_ms`), else in the beat it stood on (`place`, counted from 0)."""
+    if spot_ms is not None:
+        return abs(ms - spot_ms) <= CUE_MS
+    beat = grid_beat(data.get("grid"), ms)
+    return beat is not None and place - CUE_NEAR <= beat <= place + 1
 
 
 def slot_of(slot):
@@ -547,12 +731,18 @@ def problem_of(kind, d, p, first_cues, ours, final=True):
                     % ({"play": "PLAY", "pause": "PAUSE", "cue": "CUE", "cue_hold": "CUE"}[kind], model))
     press, track = d.get("press") or "", d.get("track") or {}
     key = (track.get("source"), track.get("slot"), track.get("rbid"))
-    if press.startswith("hot-cue-") and "delete" not in press and kind in ("jump", "play", "loop"):
+    if kind == "button" and press.startswith("hot-cue-delete-"):
+        return ("deleted hot cue %s from Deckbench, which the replay would do again to whatever cue that pad has: "
+                "delete hot cues before recording" % PADS[int(press.rsplit("-", 1)[1]) - 1])
+    if press.startswith("hot-cue-") and "delete" not in press and kind in ("jump", "play", "loop", "button"):
         slot = int(press.rsplit("-", 1)[1])
         if key in first_cues and slot not in first_cues[key] and slot not in ours.get(key, ()):
             return "pressed hot cue %s, set during the recording: set hot cues before recording" % PADS[slot - 1]
     if not final:
         return None
+    if kind == "play" and d.get("unconfirmed"):
+        return ("PLAY from hot cue %s before the player was seen to set it there: wait a moment at the cue before "
+                "PLAY" % PADS[d["made"] - 1])
     if kind == "jump" and not press:
         return ("jumped from beat %d to %d in a way Deckbench cannot tell: move with a hot cue or a beat jump"
                 % (d["from"], d["to"]))
@@ -560,7 +750,7 @@ def problem_of(kind, d, p, first_cues, ours, final=True):
         return "set a loop Deckbench cannot tell: use a beat loop of 2 to 32 beats"
     if kind == "loop_end" and not press and not d.get("unheard") and not d.get("by_jump"):
         return "left its loop in a way Deckbench cannot tell: use RELOOP/EXIT"
-    if kind == "loop_resize" and not d["of"].get("press"):
+    if kind == "loop_resize" and not (press and d["of"].get("press")):
         return "resized a loop Deckbench cannot tell: use a beat loop of the new length"
     return None
 
@@ -601,7 +791,8 @@ def build(players, events, name, titles=None):
         source, slot, rbid = (d["track"][k] for k in ("source", "slot", "rbid"))
         if "hot-cue-delete-%d" % d["made"] not in Prolink.extra_buttons({"name": players[n].get("name") or ""}):
             return left(at, n, {"slot": d["made"], "track": (source, slot, rbid)})
-        steps.append({"at": round(at, 2), "do": "log", "made_cue": {"player": n, "pad": d["made"], **d["track"]},
+        steps.append({"at": round(at, 2), "do": "log", "made_cue": {"player": n, "pad": d["made"], **d["track"],
+                                                                   "ms": d.get("made_ms")},
                       "text": "player %d starts from hot cue %s of %s, which Deckbench made: it stays after the replay"
                               % (n, PADS[d["made"] - 1], track(rbid, named(source, slot, rbid)))})
 
@@ -807,6 +998,8 @@ def inferred(at, n, kind, d, model):
 def cue_landing(detail):
     if "cue_beat" not in detail:
         return {}
+    if detail["cue_beat"] is None:                  # a cue before the first beat: only its track is checked
+        return dict(detail.get("track") or {})
     beat = int(detail["cue_beat"]) + 1
     return {**detail["track"], "track_beat": {"min": max(0, beat - 1), "max": beat + 2}}
 
@@ -870,18 +1063,22 @@ def from_capture(packets, name=None):
 
 
 def clearing(scenario, name=None):
-    """The scenario that deletes the hot cues a recording made (its `made_cue` steps)."""
-    pads = [{"player": int(c["player"]), "track": (c["source"], c["slot"], c["rbid"]), "slot": int(c["pad"])}
-            for c in (step.get("made_cue") for step in scenario.get("steps", ())) if isinstance(c, dict)]
+    """The scenario that deletes the hot cues a recording made (its `made_cue` steps). One that does not say where its
+    cue is cannot be told from a cue set over it later, and is left out."""
+    pads = [{"player": int(c["player"]), "track": (c["source"], c["slot"], c["rbid"]), "slot": int(c["pad"]),
+             "cue_ms": c["ms"]}
+            for c in (step.get("made_cue") for step in scenario.get("steps", ()))
+            if isinstance(c, dict) and c.get("ms") is not None]
     return clear_pads(pads, name or "Clear the hot cues of %s" % scenario.get("name", "a recording"))
 
 
 def clear_pads(pads, name):
-    """The scenario that deletes hot cue pads ({"player", "track", "slot"}): each player, stopped, loads each track
-    that has one and deletes its pads."""
+    """The scenario that deletes hot cue pads ({"player", "track", "slot", "cue_ms"}): each player, stopped, loads each
+    track that has one and deletes its pads. Each delete has a `guard`: the bench sends it only if that pad of that
+    track still has its cue at `cue_ms`, so running it twice never deletes a cue set there since."""
     made = {}
     for pad in pads:
-        made.setdefault((pad["player"],) + tuple(pad["track"]), set()).add(pad["slot"])
+        made.setdefault((pad["player"],) + tuple(pad["track"]), {})[pad["slot"]] = pad["cue_ms"]
     steps, at = [], 0.0
     for n in sorted({key[0] for key in made}):
         steps.append({"at": at, "do": "expect_player", "player": n, "match": {"online": True, "play": False},
@@ -891,10 +1088,11 @@ def clear_pads(pads, name):
         steps.append({"at": at, "do": "player", "player": n, "load": rbid, "source": source, "slot": slot_of(slot)})
         steps.append({"at": at, "do": "expect_player", "player": n, "match": {"rbid": rbid}, "within": 10,
                       "required": True})
-        for pad in sorted(pads):
+        for pad, ms in sorted(pads.items()):
             at += 0.5
             steps.append({"at": at, "do": "player", "player": n, "press": "hot-cue-delete-%d" % pad,
-                          "only_if": {"source": source, "slot": slot, "rbid": rbid}})
+                          "only_if": {"source": source, "slot": slot, "rbid": rbid},
+                          "guard": {"source": source, "slot": slot, "rbid": rbid, "pad": pad, "ms": ms}})
     return {"name": name, "steps": steps}
 
 

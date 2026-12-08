@@ -1634,14 +1634,14 @@ class Prolink(Protocol):
             if entry is None:
                 return
             retry = entry.get("retry_cues")
-        cues = None
+        cues, asked = None, time.time()             # the list holds what the player had at least from then on
         try:
             cues = read_track_cues(source["ip"], sender.address, sender.number, key[3], key[4], self.ports.query)
         except (ValueError, OSError, EOFError) as error:
             log("cues of %s on %s not read: %s" % (key[4], key[0], error))
         with self.wave_lock:
             if self.waves.get(key) is entry and entry.get("retry_cues") == retry:
-                entry.update({"retry_cues": time.time() + 30} if cues is None else {"cues": cues})
+                entry.update({"retry_cues": time.time() + 30} if cues is None else {"cues": cues, "cues_at": asked})
 
     def refresh_cues_after_press(self, device, button):
         key, _, _, _ = self.wave_key(device)
@@ -1656,13 +1656,14 @@ class Prolink(Protocol):
                 entry["retry_cues"] = time.time() + 0.5
 
     def known_analysis(self, source, slot, rbid):
-        """The grid, and the hot cues if they were read, of a track whose waveform the bench has, or None."""
+        """The grid, and the hot cues if they were read (with `cues_at`, the time from which they hold), of a track
+        whose waveform the bench has, or None."""
         with self.wave_lock:
             for k, entry in self.waves.items():
                 if (k[1], k[3], k[4]) == (source, slot, rbid):
                     found = {"grid": entry["data"].get("grid")}
                     if "cues" in entry:
-                        found["cues"] = entry["cues"]
+                        found["cues"], found["cues_at"] = entry["cues"], entry.get("cues_at")
                     return found
         return None
 
@@ -2216,12 +2217,51 @@ class Prolink(Protocol):
                     self.keep_held_cue(device["ip"])
                 api("command", "cue-up")
         elif "press" in params:
+            if params.get("guard"):
+                ok, why = self.guarded(device, str(params["press"]), params["guard"])
+                if not ok:
+                    return False, why
             code, body = api("command", str(params["press"]))
         else:
             return False, "a player step needs `press` or `load`"
         if code >= 300:
             return False, body.get("error", "refused (%d)" % code)
         return True, "sent to player %d (not confirmed: expect_player checks what it does)" % number
+
+    def guarded(self, device, button, guard):
+        """Whether a hot cue press with a `guard` may go: the player has the guard's track loaded, and its cue list,
+        read now, has the pad at `ms` for a delete, or the pad empty for one that sets a cue ({"empty": true}).
+        (ok, why not)."""
+        st = device.get("status") or {}
+        try:
+            track = (int(guard["source"]), int(guard["slot"]), int(guard["rbid"]))
+            pad = int(guard["pad"])
+        except (KeyError, TypeError, ValueError):
+            return False, "a guard needs source, slot, rbid and pad"
+        if (st.get("source"), st.get("slot"), st.get("rbid")) != track:
+            return False, "player %d has another track loaded: hot cue pad %d left as it is" % (device["number"], pad)
+        key, sender, source, why = self.wave_key(device)
+        if key is None:
+            return False, "the hot cues of player %d cannot be read (%s): pad %d left as it is" % (
+                device["number"], why, pad)
+        from ..waveforms import read_track_cues
+        asked = time.time()
+        try:
+            cues = read_track_cues(source["ip"], sender.address, sender.number, key[3], key[4], self.ports.query)
+        except (ValueError, OSError, EOFError) as error:
+            return False, "the hot cues of player %d were not read (%s): pad %d left as it is" % (
+                device["number"], error, pad)
+        with self.wave_lock:
+            entry = self.waves.get(key)
+            if entry is not None:
+                entry.update(cues=cues, cues_at=asked)
+        there = [cue for cue in cues if cue["slot"] == pad]
+        if guard.get("empty"):
+            return (False, "pad %d of player %d holds a hot cue now: left as it is" % (pad, device["number"]))                 if there else (True, "")
+        if guard.get("ms") is None or not any(abs(cue["ms"] - float(guard["ms"])) <= 1 for cue in there):
+            return False, "pad %d of player %d does not hold the hot cue Deckbench made: left as it is" % (
+                pad, device["number"])
+        return True, ""
 
     def known_track(self, source, slot, rbid):
         """What the bench has read of a track (title, artist...) from a player that had it loaded, or None."""

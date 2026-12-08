@@ -211,6 +211,15 @@ class HotCues(unittest.TestCase):
                         if step["do"] == "expect_player" and "track_beat" in step["match"])
         self.assertEqual(expected["track_beat"], {"min": 65, "max": 68})
 
+    def test_a_whole_beat_jump_onto_a_cue_read_later_is_that_cue(self):
+        d = Deck(2, grid=False).play(0)
+        d.to_beat()
+        target = round(d.pos) + 16                  # a beat jump would land there too
+        d.pos = float(target)
+        d.run(3)
+        d.s.recorder.analysis = lambda *track: {"grid": GRID, "cues": [{"slot": 2, "ms": ms(target), "loop": False}]}
+        self.assertEqual(d.stop(), ["hot-cue-2"])
+
     def test_a_hot_cue_that_leaves_a_loop(self):
         for seed in SEEDS:
             with self.subTest(seed=seed):

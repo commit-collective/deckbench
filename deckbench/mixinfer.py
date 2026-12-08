@@ -158,6 +158,16 @@ class Follower:
             loop["start"] = cue["beat"]
             loop["detail"]["press"] = cue["press"]
 
+    def working_on(self, detail):
+        """Whether an event's details may still change: its loop or move is being followed, or it waits for the
+        track's cue list."""
+        if self.loop is not None and self.loop["detail"] is detail:
+            return True
+        m = self.move or {}
+        if any(detail is d for d in (m.get("play"), m.get("ended"), (m.get("leaving") or (None,))[0])):
+            return True
+        return any(detail is waiting[2] for waiting in self.unmatched_cues)
+
     def defer_cue(self, lo, hi, detail, loop=None):
         if not (self.analysis or {}).get("grid") or "cues" not in self.analysis:
             self.unmatched_cues.append((lo, hi, detail, loop))
@@ -297,7 +307,7 @@ class Follower:
             if ended is not None:                       # the hot cue left the loop by itself
                 detail["in_loop"] = ended["by_jump"] = loop["done"] = True
         saved = self.add(m["t"], "jump", **detail)
-        if loop is None and "press" not in saved:
+        if loop is None and ("press" not in saved or size):     # a hot cue may be what it landed on
             self.defer_cue(lo, hi, saved)
 
     def jump_size(self, d, room):
