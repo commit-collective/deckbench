@@ -92,9 +92,9 @@ when the recording began, and SYNC and MASTER are set as they were. The recorded
 then an `expect_player` that checks it, at their seconds after the start of the recording plus the setup's 12 seconds:
 
 - a track loaded, from the same player's media and slot. A track from rekordbox on a computer, or from a CD, cannot be
-  loaded by the bench: it is noted, for loading by hand
+  loaded by the bench: the setup waits for one loaded when the recording began, and one loaded later is a problem
 - PLAY, a pause, CUE pressed or held. A model that takes no button presses but has fader start (an older CDJ) gets
-  its START and STOP instead, and its pauses become a return to the cue, as STOP does. A model with neither is noted
+  its START and STOP instead. A pause or CUE held on it, and any of these on a model with neither, is a problem
 - SYNC on or off, MASTER taken
 
 A PLAY pressed while another player was the tempo master and playing keeps its place on the master's beat: it becomes
@@ -113,23 +113,35 @@ What is pressed on one of these players itself is worked out from what its statu
   pressed again after 16 beats is. Deckbench can match an earlier landing when it reads the list later in the
   recording. Replay checks the reported landing. A CDJ-3000 says its place to the millisecond, and a landing within
   40 ms of a hot cue is that cue.
-- A PLAY from a player paused or cued on one of the DJ's hot cues is replayed as a press of that hot cue.
+- A PLAY from a player paused or cued on one of the DJ's hot cues is replayed as a press of that hot cue. A hot cue the
+  DJ set during the recording is not known to the replay: pressing it is a problem.
 - Any other move of a whole number of beats that the model has a jump for is a beat jump.
 - A loop of 2 to 32 beats is known once it has gone round, and is made again with the beat loop of that length where it
   starts. A CDJ-3000 says its loop's length, short ones too. Half, double and RELOOP/EXIT follow, and PLAY resumes
   a paused loop. A loop that was left before it went round was not heard, and is left out.
 
-What cannot be told stays a timed `log` step and a note: a loop of a beat or less on the older players, a search, a jump
-to a place that is no hot cue, scratching. Pitch moves and ejects are noted too. Mixer faders and EQ are done by hand.
+What cannot be told is a problem: a loop of a beat or less on the older players, a search, a jump to a place that is
+no hot cue, scratching. Pitch moves and ejects stay timed `log` steps and notes. Mixer faders and EQ are done by hand.
 
-A player paused or cued somewhere that no hot cue keeps, with Player control on, gets one: after it stands still for
-a moment, Deckbench presses an empty hot cue pad there, from H down, never one the DJ uses. The pad is pressed on the
-player during the recording, so the deck stores that exact place. The replay loads the track with it and presses that
-hot cue at the moment of PLAY. The hot cue stays on the player, so the scenario replays as often as wanted, and the
-check before a replay lists each one. When done with the scenario, `python -m deckbench.mixrecord --clear mix.json`
-makes the scenario that deletes them: run it like any other. A hot cue made for a place the player left without
-playing is deleted at once. A start from such a place on a model without pads, or with Player control off, is listed
-before the replay, to be started by hand.
+Set a CUE or use a hot cue before PLAY. A PLAY starts where the track loaded, where the player stopped, from one of
+the DJ's hot cues, or from the player's cue. A player cued somewhere that no hot cue keeps, with Player control on,
+gets one: after it stands at its cue for a moment, Deckbench presses an empty hot cue pad there, from H down, never
+one the DJ uses. The pad is pressed on the player during the recording, so the deck stores that exact place. The
+replay loads the track with it and presses that hot cue for the PLAY, or for CUE held then PLAY. The hot cue stays on
+the player, so the scenario replays as often as wanted, and the check before a replay lists each one. When done with
+the scenario, `python -m deckbench.mixrecord --clear mix.json` makes the scenario that deletes them: run it like any
+other. A hot cue made for a place the player left without playing is deleted at once.
+
+A PLAY from a place moved to while paused, by the jog wheel or a beat jump, is a problem. So is a PLAY from a cue no
+pad keeps: on a model without pads, with Player control off, with no free pad, before Deckbench read the track's hot
+cues, or a pad the player did not take. A player that was playing when the recording began, or came on the link
+during it, is a problem too.
+
+Each problem is shown under RECORD MIX the moment it happens, with the player, the time and what to do instead. A
+take with problems is kept as a draft: its name begins with "Draft:", it says `"draft": true` and lists its
+`problems`, and it is kept in this browser apart from the scenarios. A replay refuses it with that list. The hot cues
+Deckbench made during that take are deleted when the recording stops. Those on a track that was no longer loaded are
+in its `clear` scenario. A take with no problem is saved as a scenario.
 
 A track's title and artist go with its load when the bench has read them (Read track info, or a player's card). When a
 mixer on the link reports which channels are on air, each change is noted too, "player 2 on air", for bringing its

@@ -9,7 +9,7 @@ player's track title is read even when every player number from 1 to 4 is taken.
 
 ### Compatibility changes
 
-- Recording a mix presses empty hot cue pads on players with Player control on, to keep the places they stop at.
+- Recording a mix presses empty hot cue pads on players with Player control on, to keep the cues they start from.
 - Listen plays what the sound port serves when the bench has one: the same decks, input and sound files, in the page's drums. A deck a mixer has off the air is still left out of Listen, but not of the sound port, which stays before the faders. Without a sound port, in the demo and on a phone that cannot stream, Listen keeps the page's own drums.
 - The sound port's drum loop is now the page's drums (bass, drums, keys and wood block, a stereo place for each deck), not the old kick, hat and tick. A recording made from it sounds different.
 - The emulator's adapter is now `--adapter djs1000-emulator`, as its repository was renamed. `djs1000-emu` still works.
@@ -28,11 +28,13 @@ player's track title is read even when every player number from 1 to 4 is taken.
 - RECORD MIX in the Scenario tab records what the real players do as a scenario that replays it on them.
 - `python -m deckbench.mixrecord` makes the same scenario from a capture.
 - A recording keeps the pads pressed from Deckbench, and works out the beat jumps, hot cues and loops pressed on the
-  three models. What it cannot replay is noted at its time.
+  three models.
+- Set a CUE or use a hot cue before PLAY. A PLAY from a place moved to while paused cannot be replayed.
+- What a recording cannot replay exactly is shown live, with the player, the time and what to do instead. Such a take
+  is kept as a draft, apart from the scenarios, and a replay refuses it.
 - `player` steps can press the pads of the three models.
-- A player paused or cued where no hot cue is gets one on an empty pad during the recording, from H down. The replay
-  starts from it, and `python -m deckbench.mixrecord --clear` makes the scenario that deletes these cues when you are
-  done. A start from such a place on a model without pads is listed to do by hand.
+- A player cued where no hot cue is gets one on an empty pad during the recording, from H down. The replay starts
+  from it, and `python -m deckbench.mixrecord --clear` makes the scenario that deletes these cues when you are done.
 - A PLAY from one of the DJ's hot cues is replayed as that hot cue. A CDJ-3000's place is matched to it to the millisecond.
 - `only_if` makes a `player` step depend on the player's state.
 - `on_beat` makes a step wait for a beat of a deck, a player or the tempo master.
