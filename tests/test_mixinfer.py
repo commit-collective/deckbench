@@ -88,8 +88,8 @@ class Deck:
 
     def stop(self):
         scenario = self.s.recorder.stop("test")
-        Scenario(scenario)
-        self.scenario = scenario
+        Scenario({"steps": scenario["steps"]})      # a draft too: the player plays when the recording begins
+        self.scenario, self.problems = scenario, scenario.get("problems", [])
         self.steps = [x for x in scenario["steps"] if x.get("inferred")]
         self.notes = scenario.get("notes", [])
         return [x["press"] for x in self.steps]

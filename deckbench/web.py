@@ -23,9 +23,11 @@
     POST /api/loss/<percent>         that share of the datagrams is lost (0 for none)
     POST /api/scenario               plays the scenario in the body (JSON, see scenario.py); 409 if one plays
     POST /api/scenario/stop          ends it
-    GET  /api/mix                    a recording of the real players' mix: recording, seconds, players, events
+    GET  /api/mix                    a recording of the real players' mix: recording, seconds, players, events,
+                                     problems (what it cannot replay exactly, as they happen)
     POST /api/mix/start              begins one (409 if one runs)
-    POST /api/mix/stop               ends it: {"scenario": ...}, the scenario that plays it again (see mixrecord.py)
+    POST /api/mix/stop               ends it: {"scenario": ...}, the scenario that plays it again (see mixrecord.py),
+                                     a draft (`draft`, `problems`) when the take has something it cannot replay
     POST /api/scenario/check         is everything there that the scenario in the body needs of the real players?
                                      {"ok", "items": [{"ok", "text"}]}: the players, Player control, the tracks on their media
     POST /api/scenario/clear         forgets the last one's results (409 while one plays)
@@ -166,12 +168,18 @@ def serve(world, host="127.0.0.1", port=8750, allow_origins=(), token=None, trac
     share_lock = threading.Lock()
     runner = Runner(world)
     journal = Journal()
+    def press(number, button):
+        """A hot cue pad the recorder presses to keep a place: one the player refuses is a problem of the take."""
+        ok, message = world.protocol_action("player", {"player": number, "press": button})
+        if not ok:
+            mix.refused(number, button, message)
+
     mix = MixRecorder(titles=lambda source, slot, rbid: next(
         (found for found in (p.known_track(source, slot, rbid) for p in world.protocols if hasattr(p, "known_track"))
          if found), None), analysis=lambda source, slot, rbid: next(
         (found for found in (p.known_analysis(source, slot, rbid) for p in world.protocols if hasattr(p, "known_analysis"))
-         if found), None), press=lambda number, button: threading.Thread(        # a hot cue pad that keeps a place
-        target=world.protocol_action, args=("player", {"player": number, "press": button}), daemon=True).start())
+         if found), None), press=lambda number, button: threading.Thread(
+        target=press, args=(number, button), daemon=True).start())
     mutation_lock = threading.RLock()
     folder = tracks or upload_store.default_dir()
 

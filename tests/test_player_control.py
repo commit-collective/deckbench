@@ -328,7 +328,10 @@ class PlayerControl(unittest.TestCase):
             with patch.object(self.net.decks[3], "send", side_effect=deliver):
                 for press, _ in presses:
                     post("player/%s/command/%s?number=2" % (self.ip, press))
-                scenario = Scenario(post("mix/stop")["scenario"])
+                got = post("mix/stop")["scenario"]
+                problems = got.get("problems", [])          # the player plays when it begins, nothing else
+                self.assertEqual([x for x in problems if "was playing when the recording began" not in x], [])
+                scenario = Scenario({"steps": got["steps"]})
                 commands = [step for step in scenario.steps if step.get("press") in transport.NXS2_EXTRA_BUTTONS]
                 self.assertEqual([step["press"] for step in commands], [press for press, _ in presses])
                 self.assertFalse([step["text"] for step in scenario.steps

@@ -7,7 +7,7 @@ from deckbench.core import Deck, World
 from deckbench.mixrecord import MixRecorder, build, clearing, from_capture
 from deckbench.protocols import transport
 from deckbench.protocols.prolink import Ports, Prolink
-from deckbench.scenario import Scenario
+from deckbench.scenario import Scenario, ScenarioError
 
 PITCH_NORMAL = 0x100000
 STATES = {"no track": 0, "loading": 2, "playing": 3, "looping": 4, "paused": 5, "cued": 6, "cue playing": 7,
@@ -179,7 +179,8 @@ class Recording(unittest.TestCase):
         one.track, one.state, one.beat = (0, 0, 0), "no track", 0
         s.wait(1, one)
         scenario = s.recorder.stop()
-        Scenario(scenario)
+        Recording.assertDraft(self, scenario, "jumped from beat 11 to 75 in a way Deckbench cannot tell",
+                              "set a loop Deckbench cannot tell", "left its loop in a way Deckbench cannot tell")
         notes = scenario["notes"]
         self.assertEqual(len([n for n in notes if "pitch" in n]), 1)
         self.assertIn("+2.00 %", next(n for n in notes if "pitch" in n))
@@ -201,7 +202,7 @@ class Recording(unittest.TestCase):
         two.state = "cued"
         s.wait(1, one, two)
         scenario = s.recorder.stop()
-        Scenario(scenario)
+        Recording.assertDraft(self, scenario, "player 1: was playing when the recording began")    # the take is kept
         held = next(x for x in scenario["steps"] if x.get("hold"))
         self.assertEqual((held["player"], held["press"]), (2, "cue"))
         self.assertAlmostEqual(held["hold"], 1.4, delta=0.25)
@@ -219,26 +220,40 @@ class Recording(unittest.TestCase):
         s.recorder.observe(1, "CDJ", {"state": "cued"}, 101.0)       # not recording: nothing kept
         self.assertEqual(s.recorder.snapshot()["players"], [])
 
-    def moved_then_played(self, name=b"CDJ-2000NXS2", cues=None, then=None):
-        """Loaded, searched to beat 65 while paused, then played: the scenario and the pads the recorder pressed."""
+    def cued_then_played(self, name=b"CDJ-2000NXS2", cues=None, then=None, stood="cued"):
+        """Loaded, moved to beat 65 while stopped and cued there (or only paused there), then played: the scenario and
+        the pads the recorder pressed."""
         s = Session()
         one = Player(2, name)
         presses = pads(s, one, cues) if cues is not None else None
         one.track, one.state, one.beat = (2, 3, 99), "cued", 1
         s.hear(one)
         s.wait(2, one)
-        one.state, one.beat = "paused", 65                          # searched there while stopped
+        one.state, one.beat = stood, 65                             # at its cue on beat 66, or paused on 65
         s.wait(2, one)
         if then:
             then(s, one)
         one.state = "playing"
         s.wait(1, one)
-        scenario = s.recorder.stop()
-        Scenario(scenario)
-        return scenario, presses
+        self.live = s.recorder.snapshot()["problems"]
+        return s.recorder.stop(), presses
 
-    def test_a_player_started_where_it_was_moved_to(self):
-        scenario, presses = self.moved_then_played(cues=[])
+    def assertDraft(self, scenario, *says):
+        """A draft: kept with its steps, each problem said, and refused by a replay."""
+        self.assertTrue(scenario.get("draft"))
+        self.assertTrue(scenario["name"].startswith("Draft: "))
+        problems = " / ".join(scenario["problems"])
+        for text in says:
+            self.assertIn(text, problems)
+        with self.assertRaises(ScenarioError) as refused:
+            Scenario(scenario)
+        self.assertIn(says[0], str(refused.exception))
+        return problems
+
+    def test_a_player_started_from_its_cue(self):
+        scenario, presses = self.cued_then_played(cues=[])
+        Scenario(scenario)
+        self.assertNotIn("draft", scenario)
         self.assertEqual(presses, ["hot-cue-8"])                    # the last pad keeps that place
         self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-8"])    # it stays for the next replay
         start = next(x for x in scenario["steps"] if x.get("press") == "hot-cue-8")
@@ -254,10 +269,19 @@ class Recording(unittest.TestCase):
         delete = clear["steps"][-1]
         self.assertEqual(delete["only_if"], {"source": 2, "slot": 3, "rbid": 99})
 
+    def test_a_player_holding_cue_then_played_starts_from_the_made_hot_cue(self):
+        def hold(s, one):
+            one.state = "cue playing"
+            s.wait(1, one)
+        scenario, presses = self.cued_then_played(cues=[], then=hold)
+        Scenario(scenario)
+        self.assertEqual(presses, ["hot-cue-8"])
+        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-8"])
+
     def test_a_made_hot_cue_takes_the_highest_empty_pad(self):
         far = round(300 * 60000 / 128)
-        scenario, presses = self.moved_then_played(cues=[{"slot": 8, "ms": far, "loop": False},
-                                                         {"slot": 7, "ms": far + 500, "loop": True}])
+        scenario, presses = self.cued_then_played(cues=[{"slot": 8, "ms": far, "loop": False},
+                                                        {"slot": 7, "ms": far + 500, "loop": True}])
         self.assertEqual(presses, ["hot-cue-6"])                    # never over one of the DJ's
         self.assertIn("hot-cue-6", [x for _, _, x in actions(scenario)])
 
@@ -266,26 +290,119 @@ class Recording(unittest.TestCase):
         one.beat = 97
         s.wait(2, one)
 
-    def test_a_player_moved_on_has_its_made_hot_cue_deleted(self):
-        scenario, presses = self.moved_then_played(cues=[], then=self.moved_on)
+    def test_a_player_cued_again_has_its_made_hot_cue_deleted(self):
+        scenario, presses = self.cued_then_played(cues=[], then=self.moved_on)
         self.assertEqual(presses, ["hot-cue-8", "hot-cue-delete-8", "hot-cue-8"])
         self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-8"])
 
     def test_a_player_paused_on_a_hot_cue_of_the_djs_starts_with_it(self):
-        here = round(64 * 60000 / 128)
-        scenario, presses = self.moved_then_played(cues=[{"slot": 3, "ms": here, "loop": False}])
-        self.assertEqual(presses, [])                               # it is kept already
-        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-3"])
-        self.assertNotIn("made_cue", next(x for x in scenario["steps"] if x.get("press") == "hot-cue-3"))
+        for stood in ("cued", "paused"):
+            with self.subTest(stood=stood):
+                here = round((65 if stood == "cued" else 64) * 60000 / 128)
+                scenario, presses = self.cued_then_played(cues=[{"slot": 3, "ms": here, "loop": False}], stood=stood)
+                Scenario(scenario)
+                self.assertEqual(presses, [])                       # it is kept already
+                self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-3"])
+                self.assertNotIn("made_cue", next(x for x in scenario["steps"] if x.get("press") == "hot-cue-3"))
 
-    def test_a_player_with_no_pads_or_no_control_is_started_by_hand(self):
-        for name, cues in ((b"CDJ-2000", []), (b"CDJ-2000NXS2", None)):
-            with self.subTest(name=name, control=cues is not None):
-                scenario, presses = self.moved_then_played(name, cues)
+    def test_a_play_from_a_paused_place_is_a_draft(self):
+        scenario, presses = self.cued_then_played(cues=[], stood="paused")
+        self.assertEqual(presses, [])                               # no pad for a pause
+        said = "player 2: PLAY from beat 65, moved to while paused, that no hot cue keeps: set a CUE or use a hot cue " \
+               "before PLAY"
+        self.assertDraft(scenario, said)
+        self.assertTrue(any(said in text for text in self.live))    # said the moment it happened
+        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "play-pause"])    # the take is kept
+
+    def test_a_draft_clears_the_pads_it_made(self):
+        def played_then_paused_elsewhere(s, one):
+            one.state = "playing"
+            s.wait(1, one)
+            one.state = "paused"
+            s.wait(1, one)
+            one.beat = 129                                          # moved on while paused
+            s.wait(1, one)
+        scenario, presses = self.cued_then_played(cues=[], then=played_then_paused_elsewhere)
+        self.assertDraft(scenario, "PLAY from beat 129, moved to while paused")
+        self.assertEqual(presses, ["hot-cue-8", "hot-cue-delete-8"])
+        self.assertNotIn("clear", scenario)
+
+    def test_a_start_no_pad_can_keep_is_a_draft(self):
+        far = round(300 * 60000 / 128)
+        full = [{"slot": k, "ms": far + k * 1000, "loop": False} for k in range(1, 9)]
+        for name, cues, why in ((b"CDJ-2000", [], "a CDJ-2000 has no hot cue pads Deckbench can press"),
+                                (b"CDJ-2000NXS2", None, "Player control is off"),
+                                (b"CDJ-2000NXS2", full, "no hot cue pad of this track is free")):
+            with self.subTest(why=why):
+                scenario, presses = self.cued_then_played(name, cues)
                 self.assertFalse(presses)
-                self.assertEqual(len(actions(scenario)), 2)            # the load and PLAY, or START on fader start
-                play = next(x for x in scenario["steps"] if x.get("press") in ("play-pause", "start"))
-                self.assertIn("start it from beat 65 by hand", play["by_hand"])
+                self.assertDraft(scenario, "player 2: PLAY from its cue at beat 65, that no hot cue keeps (%s): set a "
+                                           "CUE or use a hot cue before PLAY" % why)
+
+    def test_a_pad_the_player_did_not_take_is_a_draft(self):
+        for refused in (True, False):
+            with self.subTest(refused=refused):
+                s = Session()
+                one = Player(2)
+                pads(s, one, [])
+                presses = []
+
+                def press(number, button):
+                    presses.append(button)
+                    if refused:                                     # the bench was told no
+                        s.recorder.refused(number, button, "Player control is off")
+                s.recorder.press = press                            # either way, the cue is not there
+                one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+                s.hear(one)
+                s.wait(2, one)
+                one.beat = 65
+                s.wait(2, one)
+                one.state = "playing"
+                s.wait(1, one)
+                scenario = s.recorder.stop()
+                self.assertEqual(presses, ["hot-cue-8"] if refused else ["hot-cue-8", "hot-cue-delete-8"])
+                self.assertDraft(scenario, "did not take hot cue H that Deckbench pressed (Player control is off)"
+                                 if refused else "PLAY from hot cue H, which the player did not keep")
+
+    def test_a_hot_cue_set_during_the_recording_is_a_draft(self):
+        s = Session()
+        one = Player(2)
+        pads(s, one, [])
+        cues = []
+        s.recorder.analysis = lambda *track: {"grid": GRID, "cues": list(cues)}
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+        s.hear(one)
+        s.wait(2, one)
+        cues.append({"slot": 2, "ms": round(64 * 60000 / 128), "loop": False})     # the DJ sets one now
+        one.state, one.beat = "paused", 65
+        s.wait(2, one)
+        one.state = "playing"
+        s.wait(1, one)
+        self.assertDraft(s.recorder.stop(), "player 2: pressed hot cue B, set during the recording: set hot cues "
+                                            "before recording")
+
+    def test_a_search_while_playing_is_a_draft(self):
+        s = Session()
+        one = Player(2)
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+        s.hear(one)
+        s.wait(1, one)
+        one.state = "playing"
+        s.wait(1, one)
+        one.state = "searching"
+        s.wait(1, one)
+        self.assertTrue(s.recorder.snapshot()["problems"])          # said at once
+        one.state = "playing"
+        s.wait(1, one)
+        self.assertDraft(s.recorder.stop(), "player 2: searched in its track: move with a hot cue or a beat jump")
+
+    def test_a_player_playing_when_the_recording_begins_is_a_draft(self):
+        s = Session()
+        one = Player(2)
+        one.track, one.state, one.beat = (2, 3, 99), "playing", 33
+        s.hear(one)
+        s.wait(1, one)
+        self.assertDraft(s.recorder.stop(), "player 2: was playing when the recording began")
 
     def test_a_cdj3000_on_a_hot_cue_of_the_djs_is_matched_to_the_millisecond(self):
         here = round(64 * 60000 / 128) + 200                        # 0.43 beat on from beat 65: too far to say by beats
@@ -297,7 +414,7 @@ class Recording(unittest.TestCase):
                 one.track, one.state, one.beat = (2, 3, 99), "cued", 1
                 s.hear(one)
                 s.wait(1, one)
-                one.state, one.beat = "paused", 65
+                one.beat = 65
                 for _ in range(10):
                     s.now = round(s.now + 0.2, 3)
                     if said is not None:
@@ -314,7 +431,7 @@ class Recording(unittest.TestCase):
     def test_a_made_hot_cue_a_model_cannot_delete_is_listed(self):
         net = Prolink(World())
         with patch.object(Prolink, "extra_buttons", staticmethod(lambda device: ["hot-cue-%d" % k for k in range(1, 9)])):
-            scenario, presses = self.moved_then_played(cues=[], then=self.moved_on)
+            scenario, presses = self.cued_then_played(cues=[], then=self.moved_on)
         self.assertEqual(presses, ["hot-cue-8", "hot-cue-7"])           # H stays: the next is another pad
         left = [x["text"] for x in scenario["steps"] if "clear hot cue" in x.get("text", "")]
         self.assertEqual(len(left), 2)
@@ -324,18 +441,24 @@ class Recording(unittest.TestCase):
         self.assertEqual(clearing(scenario)["steps"], [])
 
     def test_the_first_play_keeps_its_target_when_recording_begins_on_that_cue(self):
-        s = Session()
-        player = Player(4, b"CDJ-3000")
-        player.track, player.state, player.beat = (2, 3, 881), "cued", 25
-        s.hear(player)
-        s.wait(1, player)
-        player.state = "playing"
-        s.hear(player)
-        scenario = s.recorder.stop()
-        Scenario(scenario)
-        self.assertEqual([action for _, _, action in actions(scenario)], ["load 881", "play-pause"])
-        play = next(step for step in scenario["steps"] if step.get("press") == "play-pause")
-        self.assertIn("start it from beat 25 by hand", play["by_hand"])
+        for control in (True, False):
+            with self.subTest(control=control):
+                s = Session()
+                player = Player(4, b"CDJ-3000")
+                presses = pads(s, player, []) if control else None
+                player.track, player.state, player.beat = (2, 3, 881), "cued", 25
+                s.hear(player)
+                s.wait(1, player)
+                player.state = "playing"
+                s.hear(player)
+                scenario = s.recorder.stop()
+                if control:
+                    Scenario(scenario)
+                    self.assertEqual(presses, ["hot-cue-8"])
+                    self.assertEqual([action for _, _, action in actions(scenario)], ["load 881", "hot-cue-8"])
+                else:
+                    self.assertDraft(scenario, "player 4: PLAY from its cue at beat 25, that no hot cue keeps "
+                                               "(Player control is off)")
 
     def test_a_capture_gives_the_same_scenario(self):
         one = Player(2)
@@ -375,7 +498,7 @@ class Limits(unittest.TestCase):
         old.state = "cued"
         s.wait(1, old)
         scenario = s.recorder.stop()
-        Scenario(scenario)
+        Recording.assertDraft(self, scenario, "player 3: paused, which fader start cannot do: stop it with CUE")
         self.assertEqual([x for _, _, x in actions(scenario)], ["load 41", "start", "stop", "start", "stop"])
         self.assertIn("goes back to its cue instead", " / ".join(scenario["notes"]))
 
@@ -397,7 +520,9 @@ class Limits(unittest.TestCase):
         one.track = (18, 4, 3002)
         s.wait(1, one)
         scenario = s.recorder.stop()
-        Scenario(scenario)
+        problems = Recording.assertDraft(self, scenario, "player 1: loaded a track from player 18, slot 4, which the "
+                                                         "bench cannot load")
+        self.assertNotIn("player 17", problems)                     # there when it began: the setup waits for it
         self.assertEqual([x for _, _, x in actions(scenario)], ["load 12"])
         notes = " / ".join(scenario["notes"])
         self.assertIn("load track 3001 by hand", notes)
@@ -482,9 +607,11 @@ class Replay(unittest.TestCase):
     def test_a_play_on_a_beat_is_then_measured_against_it(self):
         s = Session()
         one, two = Player(1), Player(2)
-        one.track, one.state, one.beat, one.master = (1, 3, 7), "playing", 1, True
+        one.track, one.state, one.beat, one.master = (1, 3, 7), "cued", 1, True
         two.track, two.state, two.beat = (2, 3, 8), "cued", 1
         s.hear(one, two)
+        s.wait(1, one, two)
+        one.state = "playing"
         s.wait(2, one, two)
         two.state = "playing"
         s.wait(1, one, two)

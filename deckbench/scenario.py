@@ -90,6 +90,9 @@ class ScenarioError(ValueError):
 class Scenario:
     def __init__(self, data):
         self.name = data.get("name", "scenario")
+        if data.get("draft"):               # a recording that cannot replay exactly
+            raise ScenarioError("%s is a draft, not replayed:\n%s" % (self.name, "\n".join(
+                str(problem) for problem in data.get("problems") or ["it has problems"])))
         self.requires = list(data.get("requires", []))
         for need in self.requires:
             if need not in REQUIRES:

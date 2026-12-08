@@ -1180,15 +1180,25 @@ function download(name, text) {
 
 /* ---- scenarios ---- */
 
-function savedScenarios() {
-  try { return JSON.parse(store.get("deckbench.scenarios", "{}")) || {}; } catch (e) { return {}; }
+/* scenarios kept in this browser, and apart from them the drafts: recordings with something they cannot replay */
+function savedScenarios(drafts) {
+  try { return JSON.parse(store.get(drafts ? "deckbench.drafts" : "deckbench.scenarios", "{}")) || {}; } catch (e) { return {}; }
 }
+function keepSaved(drafts, all) { store.set(drafts ? "deckbench.drafts" : "deckbench.scenarios", JSON.stringify(all)); }
+/* the saved list's value: the name, or "draft:" and the name */
+function savedKey(value) { return value.startsWith("draft:") ? [true, value.slice(6)] : [false, value]; }
 
 function fillSaved() {
   const sel = $("scsaved");
   sel.textContent = "";
   sel.append(h("option", {value: ""}, "Saved…"));
   for (const name of Object.keys(savedScenarios()).sort()) sel.append(h("option", {value: name}, name));
+  const drafts = Object.keys(savedScenarios(true)).sort();
+  if (drafts.length) {
+    const group = h("optgroup", {label: "Drafts, not replayed"});
+    for (const name of drafts) group.append(h("option", {value: "draft:" + name}, name));
+    sel.append(group);
+  }
 }
 
 async function loadExamples() {
@@ -1274,25 +1284,28 @@ $("scexample").addEventListener("change", (e) => {
   e.target.value = "";
 });
 $("scsaved").addEventListener("change", (e) => {
-  const text = savedScenarios()[e.target.value];
+  const [drafts, name] = savedKey(e.target.value);
+  const text = savedScenarios(drafts)[name];
   if (text) setScenario(text);
+  showProblems(drafts && text ? (JSON.parse(text).problems || []) : []);
   $("scdelete").hidden = !e.target.value;
 });
 $("scdelete").addEventListener("click", () => {
-  const all = savedScenarios();
-  delete all[$("scsaved").value];
-  store.set("deckbench.scenarios", JSON.stringify(all));
+  const [drafts, name] = savedKey($("scsaved").value);
+  const all = savedScenarios(drafts);
+  delete all[name];
+  keepSaved(drafts, all);
   fillSaved();
   $("scdelete").hidden = true;
 });
 $("scsave").addEventListener("click", () => {
   const r = validate();
   if (r.error || !r.data.name) return toast(r.error ? "Not a scenario yet: " + r.error : 'Give it a "name" to keep it under.');
-  const all = savedScenarios();
+  const drafts = !!r.data.draft, all = savedScenarios(drafts);
   all[r.data.name] = $("scenario").value;
-  store.set("deckbench.scenarios", JSON.stringify(all));
+  keepSaved(drafts, all);
   fillSaved();
-  $("scsaved").value = r.data.name;
+  $("scsaved").value = (drafts ? "draft:" : "") + r.data.name;
   $("scdelete").hidden = false;
   toast("Kept in this browser as “" + r.data.name + "”.", "ok");
 });
@@ -1311,7 +1324,14 @@ $("scfile").addEventListener("change", (e) => {
 });
 /* Recording a mix of the real players: the button starts it and, pressed again, puts the scenario in the editor and keeps
    it in this browser, under its name, so that it is not lost with what the editor had */
-let mixTimer = null;
+let mixTimer = null, mixProblems = 0;
+/* what a recording cannot replay exactly: listed under the buttons as it happens, and with a draft */
+function showProblems(problems) {
+  const box = $("mixproblems");
+  fill(box, problems.length ? [h("div", {class: "bad"}, "This take is a draft, it will not be replayed:")]
+    .concat(problems.map((text) => h("div", {class: "bad"}, "✗ " + text))) : []);
+  box.hidden = !problems.length;
+}
 function showMix(m) {
   const b = $("mixrec");
   b.setAttribute("aria-pressed", String(!!m.recording));
@@ -1319,6 +1339,12 @@ function showMix(m) {
   b.textContent = m.recording ? "● " + Math.floor(m.seconds / 60) + ":" + String(Math.floor(m.seconds % 60)).padStart(2, "0") : "Record mix";
   b.title = m.recording ? "Recording the real players: press to stop. " + m.players.length + " player" + (m.players.length === 1 ? "" : "s") +
     " heard, " + m.events + " change" + (m.events === 1 ? "" : "s") + " so far" : "Record what the real players do, as a scenario that plays it again on them";
+  if (m.recording) {
+    const problems = m.problems || [];
+    if (problems.length > mixProblems) toast(problems[problems.length - 1]);
+    mixProblems = problems.length;
+    showProblems(problems);
+  }
   clearTimeout(mixTimer);
   if (m.recording) mixTimer = setTimeout(async () => {
     try { showMix(await (await transport.fetch("api/mix")).json()); } catch (e) { mixTimer = null; }
@@ -1327,20 +1353,24 @@ function showMix(m) {
 $("mixrec").addEventListener("click", async () => {
   if ($("mixrec").getAttribute("aria-pressed") !== "true") {
     const got = await act("api/mix/start");
+    mixProblems = 0;
     if (got) { showMix(got); toast("Recording the real players. Press again to stop.", "ok"); }
     return;
   }
   const got = await act("api/mix/stop");
   showMix({recording: false, seconds: 0, players: [], events: 0});
   if (!got || !got.scenario) return;
-  const sc = got.scenario, text = JSON.stringify(sc, null, 1);
-  const all = savedScenarios();
+  const sc = got.scenario, text = JSON.stringify(sc, null, 1), drafts = !!sc.draft;
+  const all = savedScenarios(drafts);
   all[sc.name] = text;
-  store.set("deckbench.scenarios", JSON.stringify(all));
+  keepSaved(drafts, all);
   fillSaved();
-  $("scsaved").value = sc.name;
+  $("scsaved").value = (drafts ? "draft:" : "") + sc.name;
   $("scdelete").hidden = false;
   setScenario(text);
+  showProblems(sc.problems || []);
+  if (drafts) return toast("Kept as a draft, “" + sc.name + "”: " + sc.problems.length + " thing" + (sc.problems.length > 1 ? "s" : "") +
+    " it cannot replay. The hot cues it made are cleared.");
   const notes = (sc.notes || []).length;
   toast(sc.steps.length ? "Recorded as “" + sc.name + "”, kept in this browser" + (notes ? ". " + notes + " thing" + (notes > 1 ? "s" : "") + " to do by hand: see its notes" : "") + "." :
     "Nothing was heard from real players.", sc.steps.length ? "ok" : undefined);
@@ -1352,6 +1382,7 @@ $("mixrec").addEventListener("click", async () => {
 $("scrun").addEventListener("click", async () => {
   const r = validate();
   if (r.error) return toast("Not a scenario yet: " + r.error);
+  if (r.data.draft) { showProblems(r.data.problems || []); return toast("A draft is not replayed: see what it cannot replay."); }
   const box = $("sccheck");
   box.hidden = true;
   if (r.data.steps.some((s) => s.do === "player" || s.do === "expect_player")) {
