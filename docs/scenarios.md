@@ -88,7 +88,9 @@ scenario that does it again on the same players: it is put in the editor and kep
 bench's own decks and the device under test are left out.
 
 A replay begins with a setup. Each player is checked: on the link, the same model, stopped. Each loads the track it had
-when the recording began, and SYNC and MASTER are set as they were. The recorded changes follow, each a `player` step
+when the recording began, and MASTER is taken as it was. SYNC and the pitch fader are set by hand as they were when
+the recording began. The check before the replay compares them, and the setup ends the replay if one differs. A synced
+player that is not the tempo master follows the master, so only its SYNC is compared. The recorded changes follow, each a `player` step
 then an `expect_player` that checks it, at their seconds after the start of the recording plus the setup's 12 seconds:
 
 - a track loaded, from the same player's media and slot. A track from rekordbox on a computer, or from a CD, cannot be
@@ -122,7 +124,9 @@ What is pressed on one of these players itself is worked out from what its statu
   a paused loop. A loop that was left before it went round was not heard, and is left out.
 
 What cannot be told is a problem: a loop of a beat or less on the older players, a search, a jump to a place that is
-no hot cue, scratching. Pitch moves and ejects stay timed `log` steps and notes. Mixer faders and EQ are done by hand.
+no hot cue, scratching. A pitch fader move on the tempo master, or on a player without SYNC, is a problem too. A synced
+player that follows the master may change its tempo. Ejects stay timed `log` steps and notes. Mixer faders and EQ are
+done by hand.
 
 Set a CUE or use a hot cue before PLAY. A PLAY starts where the track loaded, where the player stopped, from one of
 the DJ's hot cues, or from the player's cue. A player cued somewhere that no hot cue keeps, with Player control on,

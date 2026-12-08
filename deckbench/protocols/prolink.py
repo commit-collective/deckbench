@@ -2263,6 +2263,25 @@ class Prolink(Protocol):
                 pad, device["number"])
         return True, ""
 
+    @staticmethod
+    def start_check(n, st, step):
+        """A recorded take's sync and pitch of player `n` as it began (the step's `start`, {"sync", "pitch"}, within
+        its match's pitch range) against its status now."""
+        items, start, near = [], step["start"], (step.get("match") or {}).get("pitch") or {}
+        if bool(st.get("sync")) != bool(start.get("sync")):
+            items.append((False, "player %d: turn sync %s, as when the mix was recorded"
+                          % (n, "on" if start.get("sync") else "off")))
+        pitch, want = st.get("pitch"), start.get("pitch")
+        if want is not None and start.get("sync") and not st.get("master"):
+            items.append((True, "player %d: its pitch is checked once the replay makes it the tempo master" % n))
+        elif want is not None:
+            if pitch is None or not near.get("min", want) <= pitch <= near.get("max", want):
+                items.append((False, "player %d: set its pitch to %+.2f %% (it is at %s), as when the mix was recorded"
+                              % (n, want, "?" if pitch is None else "%+.2f %%" % pitch)))
+            else:
+                items.append((True, "player %d: pitch %+.2f %%" % (n, pitch)))
+        return items
+
     def known_track(self, source, slot, rbid):
         """What the bench has read of a track (title, artist...) from a player that had it loaded, or None."""
         with self._metadata_lock:
@@ -2314,6 +2333,8 @@ class Prolink(Protocol):
             st = d.get("status") or {}
             if st.get("play"):
                 items.append((False, "player %d is playing: stop it before the replay" % n))
+            for step in (s for s in mine if isinstance(s.get("start"), dict) and int(s["player"]) == n):
+                items += self.start_check(n, st, step)
         for s in steps:                 # what the replay leaves to the owner, and the hot cues Deckbench made
             if s.get("by_hand"):
                 items.append((False, s["by_hand"]))

@@ -536,12 +536,12 @@ class MixRecorder:
             add("sync_on" if st["sync"] else "sync_off")
         if st["master"] and not prev["master"]:
             add("master")
-        pitch = st.get("pitch")
-        if pitch is not None and p["pitch"] is not None and abs(pitch - p["pitch"]) >= PITCH_STEP and not st["sync"]:
-            p["pitch"] = pitch
+        pitch, follows = st.get("pitch"), st["sync"] and not st["master"]
+        if follows:
+            p["pitch"] = pitch                          # synced to another player: its fader is not what sets it
+        elif pitch is not None and p["pitch"] is not None and abs(pitch - p["pitch"]) >= PITCH_STEP:
+            p["pitch"] = pitch                          # its fader: the tempo master's, or a player's without sync
             add("pitch", value=pitch)
-        elif st["sync"]:
-            p["pitch"] = pitch                          # synced, it follows the master: its fader is not what sets it
 
     def snapshot(self):
         with self.lock:
@@ -729,6 +729,9 @@ def problem_of(kind, d, p, first_cues, ours, final=True):
         if how != "fader":
             return ("pressed %s, which the bench cannot press on a %s"
                     % ({"play": "PLAY", "pause": "PAUSE", "cue": "CUE", "cue_hold": "CUE"}[kind], model))
+    if kind == "pitch":
+        return ("moved its pitch fader to %+.2f %%, which the replay cannot do: keep it still during the take, or sync "
+                "the player to the tempo master" % d["value"])
     press, track = d.get("press") or "", d.get("track") or {}
     key = (track.get("source"), track.get("slot"), track.get("rbid"))
     if kind == "button" and press.startswith("hot-cue-delete-"):
@@ -827,15 +830,16 @@ def build(players, events, name, titles=None):
         st = p["first"]
         if p["first_t"] > JOINED:
             continue
-        if st.get("sync"):
-            setup.append({"at": lead - 2, "do": "player", "player": n, "press": "sync-on"})
-            setup.append({"at": lead - 2, "do": "expect_player", "player": n, "match": {"sync": True}, "within": 1})
-        elif st.get("pitch"):
-            note(lead - 2.5, "player %d: set its pitch to %+.2f %% by hand (it was there when the recording began)"
-                 % (n, st["pitch"]))
         if st.get("master"):
             setup.append({"at": lead - 1, "do": "player", "player": n, "press": "master"})
             setup.append({"at": lead - 1, "do": "expect_player", "player": n, "match": {"master": True}, "within": 1})
+        # sync and the pitch fader as the take began: set by hand, checked before the replay and once the master is
+        start, match = {"sync": bool(st.get("sync"))}, {"sync": bool(st.get("sync"))}
+        if st.get("pitch") is not None and (not st.get("sync") or st.get("master")):
+            start.update(pitch=round(st["pitch"], 2), master=bool(st.get("master")))
+            match["pitch"] = {"min": round(st["pitch"] - PITCH_STEP, 2), "max": round(st["pitch"] + PITCH_STEP, 2)}
+        setup.append({"at": lead - 0.5, "do": "expect_player", "player": n, "match": match, "within": 0.5,
+                      "required": True, "start": start})
         if st.get("state") in RUNNING:
             track_key = {key: st[key] for key in ("source", "slot", "rbid")}
             events.append((0.0, n, "play", {"from": None, "already": True, "place": place_of(st),

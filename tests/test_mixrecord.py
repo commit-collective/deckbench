@@ -189,8 +189,10 @@ class Recording(unittest.TestCase):
         s.wait(1, one)
         live = " / ".join(s.recorder.snapshot()["problems"])
         self.assertIn("jumped from beat 11 to 75 in a way Deckbench cannot tell", live)     # once it has settled
+        self.assertIn("moved its pitch fader", live)
         scenario = s.recorder.stop()
         Recording.assertDraft(self, scenario, "jumped from beat 11 to 75 in a way Deckbench cannot tell",
+                              "moved its pitch fader to +2.00 %",
                               "set a loop Deckbench cannot tell", "left its loop in a way Deckbench cannot tell")
         notes = scenario["notes"]
         self.assertEqual(len([n for n in notes if "pitch" in n]), 1)
@@ -217,11 +219,14 @@ class Recording(unittest.TestCase):
         held = next(x for x in scenario["steps"] if x.get("hold"))
         self.assertEqual((held["player"], held["press"]), (2, "cue"))
         self.assertAlmostEqual(held["hold"], 1.4, delta=0.25)
-        self.assertTrue(any(x.get("press") == "sync-on" and x["player"] == 1 for x in scenario["steps"]))
+        start = {x["player"]: x for x in scenario["steps"] if x.get("start")}
+        self.assertEqual(start[1]["start"], {"sync": True})             # synced, it follows the master
+        self.assertEqual(start[2]["start"], {"sync": False, "pitch": 3.0, "master": False})
+        self.assertTrue(start[2]["required"])
         self.assertTrue(any(x["do"] == "player" and x.get("load") == 8 and x["slot"] == "sd" for x in scenario["steps"]))
         notes = " / ".join(scenario["notes"])
         self.assertIn("player 1 was playing when the recording began", notes)
-        self.assertIn("player 2: set its pitch to +3.00 %", notes)
+        self.assertNotIn("pitch", notes)                            # checked by the replay, not said
 
     def test_the_bench_decks_and_nothing_heard_are_left_out(self):
         s = Session()
@@ -669,6 +674,53 @@ class Safety(unittest.TestCase):
         resize = {"track": track, "of": {"press": "beat-loop-2"}}
         self.assertIn("resized a loop", problem_of("loop_resize", resize, {}, first, {}))
         self.assertIsNone(problem_of("loop_resize", dict(resize, press="loop-double"), {}, first, {}))
+
+
+class Pitch(unittest.TestCase):
+    def take(self, move):
+        s = Session()
+        one, two = Player(1), Player(2)
+        one.track, one.state, one.beat, one.master, one.sync, one.pitch = (1, 3, 7), "cued", 1, True, True, 1.5
+        two.track, two.state, two.beat, two.sync, two.pitch = (2, 3, 8), "cued", 1, True, -2.0
+        s.hear(one, two)
+        s.wait(1, one, two)
+        one.state = two.state = "playing"
+        s.wait(1, one, two)
+        move(one, two)
+        s.wait(4, one, two)
+        live = s.recorder.snapshot()["problems"]
+        return live, s.recorder.stop()
+
+    def test_a_synced_player_that_follows_the_master_may_change_its_tempo(self):
+        live, scenario = self.take(lambda one, two: setattr(two, "pitch", 3.0))
+        self.assertEqual(live, [])
+        self.assertNotIn("draft", scenario)
+        start = {x["player"]: x for x in scenario["steps"] if x.get("start")}
+        self.assertEqual(start[1]["start"], {"sync": True, "pitch": 1.5, "master": True})
+        self.assertEqual(start[1]["match"], {"sync": True, "pitch": {"min": 1.4, "max": 1.6}})
+        self.assertEqual(start[2]["start"], {"sync": True})
+        self.assertGreater(start[1]["at"], next(x["at"] for x in scenario["steps"] if x.get("press") == "master"))
+
+    def test_a_pitch_move_on_the_master_or_without_sync_is_a_draft(self):
+        def master(one, two):
+            one.pitch = 2.5
+
+        def unsynced(one, two):
+            two.sync, two.pitch = False, 1.0
+        for move, who in ((master, "player 1"), (unsynced, "player 2")):
+            with self.subTest(who=who):
+                live, scenario = self.take(move)
+                said = "%s: moved its pitch fader to" % who
+                self.assertTrue(any(said in text for text in live), live)
+                Recording.assertDraft(self, scenario, said)
+
+    def test_the_check_before_a_replay_compares_sync_and_pitch(self):
+        step = {"do": "expect_player", "player": 2, "match": {"sync": False, "pitch": {"min": 1.1, "max": 1.3}},
+                "start": {"sync": False, "pitch": 1.2, "master": False}}
+        self.assertEqual(Prolink.start_check(2, {"sync": False, "pitch": 1.25}, step), [(True, "player 2: pitch +1.25 %")])
+        self.assertEqual(Prolink.start_check(2, {"sync": True, "pitch": 0.0}, step), [
+            (False, "player 2: turn sync off, as when the mix was recorded"),
+            (False, "player 2: set its pitch to +1.20 % (it is at +0.00 %), as when the mix was recorded")])
 
 
 class Limits(unittest.TestCase):

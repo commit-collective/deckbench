@@ -30,6 +30,8 @@ player's track title is read even when every player number from 1 to 4 is taken.
 - A recording keeps the pads pressed from Deckbench, and works out the beat jumps, hot cues and loops pressed on the
   three models.
 - Set a CUE or use a hot cue before PLAY. A PLAY from a place moved to while paused cannot be replayed.
+- A recording keeps each player's SYNC and pitch as the take began. RUN and the setup check them before the replay.
+  A pitch fader move on the tempo master, or on a player without SYNC, cannot be replayed.
 - What a recording cannot replay exactly is shown live, with the player, the time and what to do instead. Such a take
   is kept as a draft, apart from the scenarios, and a replay refuses it.
 - `player` steps can press the pads of the three models.
