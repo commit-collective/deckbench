@@ -109,9 +109,10 @@ recording saw that change. The active flag cannot verify a resize or whether an 
 What is pressed on one of these players itself is worked out from what its statuses say it did. Such a step says
 `inferred`, and has an `only_if`: it is done only if the player has the track, plays, and loops or not as it did then.
 
-- A beat jump is a move of a whole number of beats that the model has a jump for.
-- A hot cue is a landing on one that the bench read with the track. Deckbench can match an earlier landing when it
-  reads the list later in the recording. Replay checks the reported landing.
+- A hot cue is a landing on one that the bench read with the track, even one a whole number of beats away, as a cue
+  pressed again after 16 beats is. Deckbench can match an earlier landing when it reads the list later in the
+  recording. Replay checks the reported landing.
+- Any other move of a whole number of beats that the model has a jump for is a beat jump.
 - A loop of 2 to 32 beats is known once it has gone round, and is made again with the beat loop of that length where it
   starts. A CDJ-3000 says its loop's length, short ones too. Half, double and RELOOP/EXIT follow, and PLAY resumes
   a paused loop. A loop that was left before it went round was not heard, and is left out.

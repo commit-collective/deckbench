@@ -5,9 +5,9 @@ A player does not say which button was pressed on it. It says where it is: the b
 `Follower` keeps the place between beats as an interval, which each status narrows and the tempo moves on. A status
 outside it is a move: the place before and the place after are both followed for a moment, until the distance is known.
 
-- A whole number of beats that a beat jump has is a beat jump.
-- A landing on a hot cue of the track (when the bench read them) is that hot cue. A jump that is both is a beat jump,
-  as it lands on the same place whenever it is sent.
+- A landing on a hot cue of the track (when the bench read them) is that hot cue, even a whole number of beats away:
+  the cue lands on the same place whenever it is pressed, a beat jump only if the player is where it was.
+- Elsewhere, a whole number of beats that a beat jump has is a beat jump.
 - In a loop, each move back by the same number of beats is the loop going round: its length and its start. It is made
   again with the beat loop of that length, pressed where the loop starts, so a loop set by hand comes out the same.
   A CDJ-3000 says its loop's length. Elsewhere a loop of a beat or less cannot be told, and one that was left
@@ -275,7 +275,7 @@ class Follower:
         self.since = m["t"]
         detail = {"from": max(0, int(start) + 1), "to": max(0, int((lo + hi) / 2) + 1)}
         cue = self.cue_at(lo, hi)
-        size = self.jump_size(d, 0.2 if cue else max(0.25, min(0.45, room)))
+        size = None if cue else self.jump_size(d, max(0.25, min(0.45, room)))
         at = None
         if size and not loop:
             detail["press"] = jump_name(size, d > 0)

@@ -159,6 +159,19 @@ class HotCues(unittest.TestCase):
                 d.run(3)
                 self.assertEqual(d.stop(), ["hot-cue-1", "hot-cue-3"])
 
+    def test_a_hot_cue_pressed_again_a_jump_later_is_that_cue(self):
+        # back to the cue a whole beat jump later: the cue lands there wherever the player is, the jump does not
+        for beats in (8, 16, 32):
+            for seed in SEEDS[:10]:
+                with self.subTest(beats=beats, seed=seed):
+                    d = Deck(seed, self.CUES, name=b"CDJ-3000").play(0)
+                    d.to_beat()
+                    d.pos = 65.0
+                    d.run(beats / RATE)
+                    d.pos = 65.0
+                    d.run(3)
+                    self.assertEqual(d.stop(), ["hot-cue-3", "hot-cue-3"])
+
     def test_a_landing_elsewhere_or_with_no_cues_read_is_noted(self):
         for grid, to in ((True, 130.5), (False, 200.0)):
             with self.subTest(grid=grid):
