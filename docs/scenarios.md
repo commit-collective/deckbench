@@ -121,8 +121,9 @@ What cannot be told stays a timed `log` step and a note: a loop of a beat or les
 to a place that is no hot cue, scratching. Pitch moves and ejects are noted too. Before the first PLAY on a
 track and after movement while stopped, a `seek` step starts up to eight seconds before PLAY. It reads where
 the deck is and sends paused beat jumps if it needs to move. It confirms the whole beat before replay presses
-PLAY. A PLAY without a beat deadline waits for the seek if it needs more time, and the remaining steps move by
-that wait. If the seek cannot reach the target, replay stops and reports why.
+PLAY. A CUE pressed there before PLAY comes after the seek, so the cue is set where the DJ set it. A PLAY or
+such a CUE without a beat deadline waits for the seek if it needs more time, and the remaining steps move by that
+wait. If the seek cannot reach the target, replay stops and reports why.
 Mixer faders and EQ are done by hand.
 
 A track's title and artist go with its load when the bench has read them (Read track info, or a player's card). When a

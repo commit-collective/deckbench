@@ -184,8 +184,7 @@ class MixRecorder:
             elif now not in HELD:
                 add("stopped", state=now)
         elif was == "paused" and now == "cued":
-            add("cue")
-            p["parked"] = place_of(st)
+            add("cue")      # a cue set where it was moved to: it is still parked where it stood before the move
         if p["parked"] is None and now not in RUNNING and st.get("rbid"):
             p["parked"] = place_of(st)
         if now == "searching" and was != "searching":
@@ -310,6 +309,7 @@ def build(players, events, name, titles=None):
     actions = []                    # (at, step, expectation, default within)
     fresh_loads = set(loads)
     positioned_at = {}
+    cued = {}                       # player: (its CUE action, its time, when it was positioned before), until it plays
     for t, n, kind, d in events:
         if kind == "loop" and d.get("by_start"):
             continue
@@ -322,7 +322,9 @@ def build(players, events, name, titles=None):
         elif kind == "eject":
             fresh_loads.discard(n)
         if kind in ("button", "load", "pause", "cue", "cue_hold"):
-            positioned_at[n] = at
+            cued.pop(n, None)
+        if kind in ("button", "load", "pause", "cue", "cue_hold"):
+            before, positioned_at[n] = positioned_at.get(n, 0.7), at
         how = transport(players.get(n, {}))
         if kind in ("play", "pause", "cue", "cue_hold") and how != "buttons":
             fader = how == "fader"
@@ -378,7 +380,12 @@ def build(players, events, name, titles=None):
                     and buttons.keys() & BEAT_JUMPS.keys()):
                 stopped = dict(d["track"], play=False)
                 earliest = round(positioned_at.get(n, 0.7) + 0.3, 2)
-                begin = min(max(earliest, round(at - SEEK_TIME, 2)), press_at)
+                latest = press_at
+                if n in cued:       # CUE was pressed where it played from: seek first, so that CUE sets the cue there
+                    cue, latest, before = cued.pop(n)
+                    earliest = round(before + 0.3, 2)
+                    cue[1].update(only_if=dict(stopped, place=target), required=True)
+                begin = min(max(earliest, round(latest - SEEK_TIME, 2)), latest)
                 if play.get("send_at", press_at) < begin:
                     play["send_at"] = begin
                 actions.append((begin, {"do": "player", "player": n, "seek": target,
@@ -391,10 +398,12 @@ def build(players, events, name, titles=None):
                 note(at, "player %d played from beat %d: start it from there by hand if its cue is elsewhere"
                      % (n, d["from"]))
             actions.append((press_at, play, {"play": True}, 2))
+            cued.pop(n, None)
         elif kind == "pause":
             actions.append((at, {"do": "player", "player": n, "press": "play-pause"}, {"play": False}, 2))
         elif kind == "cue":
             actions.append((at, {"do": "player", "player": n, "press": "cue"}, {"state": "cued"}, 2))
+            cued[n] = (actions[-1], at, before)
         elif kind == "cue_hold":
             actions.append((at, {"do": "player", "player": n, "press": "cue", "hold": d["seconds"]}, None, 0))
             note(at, "player %d: CUE held for %.1f s (the steps after it wait for it to be let go)" % (n, d["seconds"]))

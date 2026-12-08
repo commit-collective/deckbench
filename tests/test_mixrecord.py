@@ -221,6 +221,25 @@ class Recording(unittest.TestCase):
         self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "seek 64", "play-pause"])
         self.assertNotIn("notes", scenario)
 
+    def test_a_cue_set_where_it_was_moved_to_comes_after_the_seek(self):
+        s = Session()
+        one = Player(2)
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+        s.hear(one)
+        s.wait(2, one)
+        one.state, one.beat = "paused", 65                          # searched there while stopped
+        s.wait(2, one)
+        one.state = "cued"                                           # CUE sets the cue there
+        s.wait(2, one)
+        one.state = "playing"
+        s.wait(1, one)
+        scenario = s.recorder.stop()
+        Scenario(scenario)
+        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "seek 64", "cue", "play-pause"])
+        cue = next(x for x in scenario["steps"] if x.get("press") == "cue")
+        self.assertEqual(cue["only_if"]["place"], 64)
+        self.assertTrue(cue["required"])
+
     def test_the_first_play_keeps_its_target_when_recording_begins_on_that_cue(self):
         s = Session()
         player = Player(4, b"CDJ-3000")
@@ -359,33 +378,35 @@ class OnBeat(unittest.TestCase):
 
 
 class Replay(unittest.TestCase):
-    def test_unquantized_play_gives_a_required_seek_time_to_finish(self):
-        world = World()
-        release = threading.Event()
-        now = [0.0]
-        commands = []
+    def test_an_unquantized_press_gives_a_required_seek_time_to_finish(self):
+        for press in ("play-pause", "cue"):
+            with self.subTest(press=press):
+                world = World()
+                release = threading.Event()
+                now = [0.0]
+                commands = []
 
-        def sleep(seconds):
-            now[0] += seconds
-            if now[0] >= 0.28:
-                release.set()
+                def sleep(seconds):
+                    now[0] += seconds
+                    if now[0] >= 0.28:
+                        release.set()
 
-        def player_action(name, params):
-            if "seek" in params:
-                self.assertTrue(release.wait(1))
-                return True, "at beat 32 after two jumps"
-            commands.append(params["press"])
-            return True, ""
+                def player_action(name, params):
+                    if "seek" in params:
+                        self.assertTrue(release.wait(1))
+                        return True, "at beat 32 after two jumps"
+                    commands.append(params["press"])
+                    return True, ""
 
-        world.protocol_action = player_action
-        world.player_state = lambda player: {"place": 32}
-        scenario = Scenario({"steps": [
-            {"do": "player", "player": 2, "seek": 32, "required": True},
-            {"at": 0.28, "do": "player", "player": 2, "press": "play-pause", "only_if": {"place": 32}},
-        ]})
-        results = scenario.run(world, clock=lambda: now[0], sleep=sleep)
-        self.assertEqual([ok for _, ok, _ in results], [True, True])
-        self.assertEqual(commands, ["play-pause"])
+                world.protocol_action = player_action
+                world.player_state = lambda player: {"place": 32}
+                scenario = Scenario({"steps": [
+                    {"do": "player", "player": 2, "seek": 32, "required": True},
+                    {"at": 0.28, "do": "player", "player": 2, "press": press, "only_if": {"place": 32}},
+                ]})
+                results = scenario.run(world, clock=lambda: now[0], sleep=sleep)
+                self.assertEqual([ok for _, ok, _ in results], [True, True])
+                self.assertEqual(commands, [press])
 
     def test_pending_seek_leaves_another_player_on_time_and_blocks_play(self):
         world = World()
