@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from deckbench.core import Deck, World
-from deckbench.mixrecord import MixRecorder, build, clearing, cue_landing, from_capture, precise, problem_of
+from deckbench.mixrecord import MixRecorder, build, clearing, cue_landing, from_capture, landing, precise, problem_of
 from deckbench.mixinfer import place_of
 from deckbench.protocols import transport
 from deckbench.protocols.prolink import Ports, Prolink
@@ -113,9 +113,12 @@ def pads(s, player, cues=()):
     return presses
 
 
-def actions(scenario):
+def actions(scenario, setup=False):
+    """The player steps: (at, player, press or "load N"). The setup's SYNC presses only if `setup`."""
+    began = max([s["at"] for s in scenario["steps"] if s.get("start")] or [-1])
     return [(s["at"], s["player"], s.get("press") or "load %s" % s.get("load"))
-            for s in scenario["steps"] if s["do"] == "player"]
+            for s in scenario["steps"] if s["do"] == "player"
+            and (setup or s["at"] > began or s.get("press") not in ("sync-on", "sync-off"))]
 
 
 class Recording(unittest.TestCase):
@@ -142,7 +145,7 @@ class Recording(unittest.TestCase):
         Scenario(scenario)                                           # a scenario the bench takes
         self.assertEqual(actions(scenario), [
             (0.5, 1, "load 2476"),
-            (11.0, 1, "master"),
+            (10.5, 1, "master"),
             (13.2, 1, "play-pause"),
             (17.2, 2, "load 205"),
             (20.2, 2, "sync-on"),
@@ -163,6 +166,10 @@ class Recording(unittest.TestCase):
         self.assertEqual(scenario["steps"][play + 1]["match"], {"play": True})
         self.assertLessEqual(scenario["steps"][play + 1]["within"], 1.9)       # no longer than the gap to the next step
         self.assertNotIn("notes", scenario)
+        self.assertEqual([x for x in actions(scenario, setup=True) if x[0] < 12],
+                         [(0.5, 1, "load 2476"), (10.5, 1, "master"), (11.0, 1, "sync-off"), (11.0, 2, "sync-off")])
+        ready = {x["player"]: x["match"] for x in scenario["steps"] if x.get("start")}
+        self.assertEqual((ready[1]["master"], ready[2]["master"]), (True, False))
 
     def recorder_stop(self, session):
         return session.recorder.stop("test")
@@ -307,10 +314,12 @@ class Recording(unittest.TestCase):
         one.beat = 97
         s.wait(2, one)
 
-    def test_a_player_cued_again_has_its_made_hot_cue_deleted(self):
+    def test_a_player_cued_again_gets_another_pad_and_keeps_the_first(self):
         scenario, presses = self.cued_then_played(cues=[], then=self.moved_on)
-        self.assertEqual(presses, ["hot-cue-8", "hot-cue-delete-8", "hot-cue-8"])
-        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-8"])
+        self.assertEqual(presses, ["hot-cue-8", "hot-cue-7"])
+        self.assertEqual([m["pad"] for m in scenario["made_pads"]], [7, 8])
+        self.assertEqual([x["press"] for x in scenario["clear"]["steps"] if x.get("press")],
+                         ["hot-cue-delete-7", "hot-cue-delete-8"])
 
     def test_a_player_paused_on_a_hot_cue_of_the_djs_starts_with_it(self):
         for stood in ("cued", "paused"):
@@ -331,7 +340,7 @@ class Recording(unittest.TestCase):
         self.assertTrue(any(said in text for text in self.live))    # said the moment it happened
         self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "play-pause"])    # the take is kept
 
-    def test_a_draft_clears_the_pads_it_made(self):
+    def test_a_draft_keeps_the_pads_it_made(self):
         def played_then_paused_elsewhere(s, one):
             one.state = "playing"
             s.wait(1, one)
@@ -341,8 +350,9 @@ class Recording(unittest.TestCase):
             s.wait(1, one)
         scenario, presses = self.cued_then_played(cues=[], then=played_then_paused_elsewhere)
         self.assertDraft(scenario, "PLAY from beat 129, moved to while paused")
-        self.assertEqual(presses, ["hot-cue-8", "hot-cue-delete-8"])
-        self.assertNotIn("clear", scenario)
+        self.assertEqual(presses, ["hot-cue-8"])                    # nothing deleted
+        self.assertEqual([m["pad"] for m in scenario["made_pads"]], [8])
+        self.assertEqual(scenario["clear"]["steps"][-1]["press"], "hot-cue-delete-8")
 
     def test_a_start_no_pad_can_keep_is_a_draft(self):
         far = round(300 * 60000 / 128)
@@ -602,17 +612,7 @@ class Safety(unittest.TestCase):
         Recording.assertDraft(self, scenario, "hot cue H that Deckbench pressed was not seen on the player before Stop",
                               "PLAY from hot cue H before the player was seen to set it there")
 
-    def test_stop_says_only_the_pads_it_deleted(self):
-        def played_then_paused_elsewhere(s, one):
-            one.state = "playing"
-            s.wait(1, one)
-            one.state = "paused"
-            s.wait(1, one)
-            one.beat = 129
-            s.wait(1, one)
-        scenario, presses = Recording.cued_then_played(self, cues=[], then=played_then_paused_elsewhere)
-        self.assertEqual(scenario["cleared"], ["player 2: hot cue H"])
-        self.assertNotIn("clear", scenario)
+    def test_stop_deletes_nothing_and_lists_the_pads_it_made(self):
         s = Session()
         one = Player(2)
         presses = self.made_on(s, one)
@@ -620,12 +620,16 @@ class Safety(unittest.TestCase):
         s.wait(1, one)
         one.state = "searching"                                     # a draft
         s.wait(1, one)
-        s.recorder.press = lambda number, button, guard=None: (False, "Player control is off")
+        sent = []
+        s.recorder.press = lambda number, button, guard=None: sent.append(button) or (True, "")
         scenario = s.recorder.stop()
-        self.assertEqual(presses, ["hot-cue-8"])
+        self.assertEqual((presses, sent), (["hot-cue-8"], []))
+        self.assertTrue(scenario["draft"])
         self.assertNotIn("cleared", scenario)
+        self.assertEqual([(m["player"], m["pad"]) for m in scenario["made_pads"]], [(2, 8)])
         delete = scenario["clear"]["steps"][-1]
-        self.assertEqual((delete["press"], delete["guard"]["pad"]), ("hot-cue-delete-8", 8))
+        self.assertEqual((delete["press"], delete["guard"]["pad"], delete["guard"]["loop"], delete["guard"]["stopped"]),
+                         ("hot-cue-delete-8", 8, False, True))
 
     def test_a_cue_before_the_first_beat_is_checked_by_its_track(self):
         track = {"source": 2, "slot": 3, "rbid": 99}
@@ -676,6 +680,136 @@ class Safety(unittest.TestCase):
         self.assertIsNone(problem_of("loop_resize", dict(resize, press="loop-double"), {}, first, {}))
 
 
+class Guards(unittest.TestCase):
+    """What the bench checks before a guarded hot cue press, and what the recorder does around Stop."""
+    device = {"number": 2, "online": True, "status": {"source": 2, "slot": 3, "rbid": 99, "play": False}}
+    guard = {"source": 2, "slot": 3, "rbid": 99, "pad": 8, "ms": 30464, "loop": False}
+
+    def net(self, cues):
+        net = Prolink(World())
+        net.read_pad = lambda device, pad: [c for c in cues if c["slot"] == pad]
+        return net
+
+    def test_a_guard_holds_only_for_its_own_pad_and_cue_type(self):
+        cue = {"slot": 8, "ms": 30464, "loop": False}
+        net = self.net([cue])
+        self.assertTrue(net.guarded(self.device, "hot-cue-delete-8", self.guard)[0])
+        self.assertFalse(net.guarded(self.device, "hot-cue-delete-7", self.guard)[0])       # another pad
+        self.assertFalse(net.guarded(self.device, "beat-jump-forward-8", self.guard)[0])
+        no_ms = {k: v for k, v in self.guard.items() if k != "ms"}
+        self.assertFalse(net.guarded(self.device, "hot-cue-delete-8", no_ms)[0])           # a delete needs its place
+        self.assertFalse(self.net([dict(cue, loop=True)]).guarded(self.device, "hot-cue-delete-8", self.guard)[0])
+        playing = {"number": 2, "status": dict(self.device["status"], play=True)}
+        self.assertFalse(net.guarded(playing, "hot-cue-8", dict(self.guard, stopped=True))[0])
+
+    def test_a_delete_is_cleared_only_once_a_fresh_list_shows_it_empty(self):
+        sent = []
+
+        def api(what, button):
+            sent.append(button)
+            return 200, {}
+        cue = {"slot": 8, "ms": 30464, "loop": False}
+        for after, ok in (([], True), ([cue], False)):
+            with self.subTest(ok=ok):
+                net = self.net([cue])
+                net.control_devices = lambda: [self.device]
+                net.CLEAR_WAIT = 0.2
+                lists = iter([[cue], after, after, after])
+                net.read_pad = lambda device, pad: next(lists)
+                got, message = net.guarded_press(self.device, "hot-cue-delete-8", self.guard, api)
+                self.assertEqual(got, ok, message)
+                self.assertIn("cleared" if ok else "not cleared", message)
+
+    def test_the_track_is_checked_again_right_before_the_press(self):
+        sent = []
+        net = self.net([{"slot": 8, "ms": 30464, "loop": False}])
+        net.control_devices = lambda: [{"number": 2, "online": True, "status": dict(self.device["status"], rbid=100)}]
+        got, _ = net.guarded_press(self.device, "hot-cue-delete-8", self.guard, lambda *a: sent.append(a) or (200, {}))
+        self.assertEqual((got, sent), (False, []))
+
+    def test_a_guarded_step_reads_its_pad_before_it_waits_for_its_beat(self):
+        world, asked = World(), []
+        world.protocol_action = lambda name, params: asked.append(name) or (False, "pad 8 holds another cue")
+        results = Scenario({"steps": [
+            {"at": 0, "do": "player", "player": 2, "press": "hot-cue-8", "required": True,
+             "guard": dict(self.guard, ms=1000)},
+            {"at": 0, "do": "log", "text": "not reached"}]}).run(world)
+        self.assertEqual(asked, ["player_guard"])
+        self.assertEqual([ok for _, ok, _ in results], [False])
+
+    def test_a_press_on_its_way_at_stop_is_never_sent_in_the_next_take(self):
+        s = Session()
+        one = Player(2)
+        jobs = []
+        s.recorder.spawn = jobs.append
+        presses = Safety.made_on(self, s, one)
+        self.assertEqual((presses, len(jobs)), ([], 1))
+        scenario = s.recorder.stop()
+        self.assertNotIn("made_pads", scenario)
+        s.recorder.start()
+        jobs[0]()
+        self.assertEqual(presses, [])
+        self.assertEqual(s.recorder.pads, {})
+
+    def test_a_hot_cue_pressed_before_its_cues_were_read_is_a_draft(self):
+        s = Session()
+        one = Player(2)
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+        s.hear(one)
+        s.wait(1, one)
+        device = {"number": 2, "name": "CDJ-2000NXS2", "status": dict(s.recorder.players[2]["last"])}
+        s.recorder.command(device, "hot-cue-3", s.now)
+        s.wait(1, one)
+        Recording.assertDraft(self, s.recorder.stop(), "pressed hot cue C before Deckbench had read")
+
+    def test_a_jump_waiting_only_for_a_cue_list_is_said_live(self):
+        s = Session()
+        one = Player(2)
+        s.recorder.analysis = lambda *track: {"grid": GRID}                # its cue list never comes
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+        s.hear(one)
+        s.wait(1, one)
+        one.state = "playing"
+        s.wait(2, one)
+        one.beat = 300
+        one.__dict__.pop("pos", None)
+        s.wait(12, one)
+        self.assertTrue(any("jumped from beat" in x for x in s.recorder.snapshot()["problems"]))
+
+    def test_a_sync_change_heard_with_a_load_is_kept(self):
+        s = Session()
+        one = Player(2)
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+        s.hear(one)
+        s.wait(2, one)
+        one.track, one.beat, one.sync = (2, 3, 100), 1, True
+        s.wait(2, one)
+        self.assertEqual([x for _, _, x in actions(s.recorder.stop())], ["load 99", "load 100", "sync-on"])
+
+    def test_jumps_take_their_landings_in_order(self):
+        p = {"landings": [(9.90, 1000), (10.04, 2000)]}
+        first, second = {}, {}
+        self.assertEqual((landing(p, 10.0, first), landing(p, 10.2, second)), ((9.90, 1000), (10.04, 2000)))
+
+    def test_a_landing_away_from_the_cue_vetoes_it_in_a_loop_too(self):
+        track = {"source": 2, "slot": 3, "rbid": 99}
+        a = round(64 * 60000 / 128) + 200
+        players = {2: {"name": "CDJ-3000", "landings": [(20.0, a + 100)]}}
+        events = [(20.0, 2, "jump", {"track": track, "from": 300, "to": 65, "press": "hot-cue-1", "cue_beat": 64.4,
+                                     "in_loop": True})]
+        precise(players, events, lambda *key: {"grid": GRID, "cues": [{"slot": 1, "ms": a, "loop": False}]})
+        self.assertIsNone(events[0][3].get("press"))
+
+    def test_a_replay_press_of_a_made_pad_checks_its_cue_and_never_sets_one(self):
+        scenario, _ = Recording.cued_then_played(self, cues=[])
+        press = next(x for x in scenario["steps"] if x.get("press") == "hot-cue-8")
+        self.assertTrue(press["required"])
+        self.assertEqual({k: press["guard"].get(k) for k in ("pad", "loop", "stopped")},
+                         {"pad": 8, "loop": False, "stopped": True})
+        self.assertIn("ms", press["guard"])
+        self.assertNotIn("empty", press["guard"])
+
+
 class Pitch(unittest.TestCase):
     def take(self, move):
         s = Session()
@@ -686,8 +820,11 @@ class Pitch(unittest.TestCase):
         s.wait(1, one, two)
         one.state = two.state = "playing"
         s.wait(1, one, two)
-        move(one, two)
+        then = move(one, two)
         s.wait(4, one, two)
+        if then:
+            then(one, two)
+            s.wait(4, one, two)
         live = s.recorder.snapshot()["problems"]
         return live, s.recorder.stop()
 
@@ -697,8 +834,9 @@ class Pitch(unittest.TestCase):
         self.assertNotIn("draft", scenario)
         start = {x["player"]: x for x in scenario["steps"] if x.get("start")}
         self.assertEqual(start[1]["start"], {"sync": True, "pitch": 1.5, "master": True})
-        self.assertEqual(start[1]["match"], {"sync": True, "pitch": {"min": 1.4, "max": 1.6}})
+        self.assertEqual(start[1]["match"], {"sync": True, "master": True, "pitch": {"min": 1.45, "max": 1.55}})
         self.assertEqual(start[2]["start"], {"sync": True})
+        self.assertEqual(start[2]["match"], {"sync": True, "master": False})
         self.assertGreater(start[1]["at"], next(x["at"] for x in scenario["steps"] if x.get("press") == "master"))
 
     def test_a_pitch_move_on_the_master_or_without_sync_is_a_draft(self):
@@ -706,7 +844,8 @@ class Pitch(unittest.TestCase):
             one.pitch = 2.5
 
         def unsynced(one, two):
-            two.sync, two.pitch = False, 1.0
+            two.sync = False                                    # its fader sets its tempo from now
+            return lambda one, two: setattr(two, "pitch", two.pitch + 1.0)
         for move, who in ((master, "player 1"), (unsynced, "player 2")):
             with self.subTest(who=who):
                 live, scenario = self.take(move)
@@ -718,9 +857,27 @@ class Pitch(unittest.TestCase):
         step = {"do": "expect_player", "player": 2, "match": {"sync": False, "pitch": {"min": 1.1, "max": 1.3}},
                 "start": {"sync": False, "pitch": 1.2, "master": False}}
         self.assertEqual(Prolink.start_check(2, {"sync": False, "pitch": 1.25}, step), [(True, "player 2: pitch +1.25 %")])
+        self.assertEqual(Prolink.start_check(2, {"sync": False, "pitch": 1.4}, step), [
+            (False, "player 2: set its pitch to +1.20 % (it is at +1.40 %), as when the mix was recorded")])
         self.assertEqual(Prolink.start_check(2, {"sync": True, "pitch": 0.0}, step), [
-            (False, "player 2: turn sync off, as when the mix was recorded"),
-            (False, "player 2: set its pitch to +1.20 % (it is at +0.00 %), as when the mix was recorded")])
+            (True, "player 2: the replay turns sync off, as when the mix was recorded"),
+            (False, "player 2: its pitch fader cannot be read while it follows the master: turn sync off and set its "
+                    "pitch to +1.20 %, as when the mix was recorded")])
+
+    def test_a_sync_change_or_a_new_master_sets_a_new_pitch_baseline(self):
+        def leaves_sync(one, two):
+            two.sync, two.pitch = False, 0.0                    # it followed at -2.0, its fader is at 0
+        def takes_master(one, two):
+            two.master, one.master, two.pitch = True, False, 0.4
+        for move in (leaves_sync, takes_master):
+            with self.subTest(move=move.__name__):
+                live, scenario = Pitch.take(self, move)
+                self.assertEqual(live, [])
+                self.assertNotIn("draft", scenario)
+
+    def test_a_pitch_move_of_a_pitch_step_is_a_draft(self):
+        live, scenario = self.take(lambda one, two: setattr(one, "pitch", one.pitch + 0.08))
+        Recording.assertDraft(self, scenario, "player 1: moved its pitch fader to")
 
 
 class Limits(unittest.TestCase):

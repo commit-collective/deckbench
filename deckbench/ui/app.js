@@ -1369,16 +1369,15 @@ $("mixrec").addEventListener("click", async () => {
   $("scdelete").hidden = false;
   setScenario(text);
   showProblems(sc.problems || []);
-  // only the pads the players were sent a delete for are said to be cleared: the others are in its "clear" scenario
-  const left = sc.clear ? sc.clear.steps.filter(s => (s.press || "").startsWith("hot-cue-delete-")).length : 0;
-  const pads = (sc.cleared || []).length ? " Hot cues it made, cleared: " + sc.cleared.join(", ") + "." : "";
-  const later = left ? " " + left + " hot cue" + (left > 1 ? "s" : "") + " it made " + (left > 1 ? "are" : "is") +
-    " still on the players: run its “clear” scenario, or clear by hand." : "";
+  // the recorder deletes nothing: the pads it made stay, and its "clear" scenario deletes them when the owner runs it
+  const made = (sc.made_pads || []).length;
+  const later = made ? " " + made + " hot cue" + (made > 1 ? "s" : "") + " it made " + (made > 1 ? "stay" : "stays") +
+    " on the players: run its “clear” scenario with the decks stopped, or clear by hand." : "";
   if (drafts) return toast("Kept as a draft, “" + sc.name + "”: " + sc.problems.length + " thing" + (sc.problems.length > 1 ? "s" : "") +
-    " it cannot replay." + pads + later);
+    " it cannot replay." + later);
   const notes = (sc.notes || []).length;
-  toast(sc.steps.length ? "Recorded as “" + sc.name + "”, kept in this browser" + (notes ? ". " + notes + " thing" + (notes > 1 ? "s" : "") + " to do by hand: see its notes" : "") + "." + pads + later :
-    "Nothing was heard from real players.", sc.steps.length && !left ? "ok" : undefined);
+  toast(sc.steps.length ? "Recorded as “" + sc.name + "”, kept in this browser" + (notes ? ". " + notes + " thing" + (notes > 1 ? "s" : "") + " to do by hand: see its notes" : "") + "." + later :
+    "Nothing was heard from real players.", sc.steps.length && !made ? "ok" : undefined);
 });
 (async () => { try { showMix(await (await transport.fetch("api/mix")).json()); } catch (e) { /* an older bench */ } })();
 

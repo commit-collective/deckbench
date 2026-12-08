@@ -39,7 +39,7 @@ def grid_beat(grid, ms):
 
 
 def hot_cue_at(analysis, buttons, lo, hi=None, ms=None, loop_only=False, skip=()):
-    """The hot cue of a track (`analysis`, {"grid", "cues"}) that a place is on: {"press", "beat", "loop"}, or None.
+    """The hot cue of a track (`analysis`, {"grid", "cues"}) that a place is on: {"press", "beat", "loop", "ms"}, or None.
     The place is an interval of beats [lo, hi], or a time in the track (`ms`), as a CDJ-3000 says it. The pads in
     `skip` are left out."""
     data, found = analysis or {}, []
@@ -56,7 +56,7 @@ def hot_cue_at(analysis, buttons, lo, hi=None, ms=None, loop_only=False, skip=()
         else:
             off = None
         if off is not None:
-            found.append((off, cue["slot"], {"press": press, "beat": beat, "loop": cue["loop"]}))
+            found.append((off, cue["slot"], {"press": press, "beat": beat, "loop": cue["loop"], "ms": cue["ms"]}))
     return min(found, key=lambda c: c[:2])[2] if found else None
 
 
@@ -166,6 +166,10 @@ class Follower:
         m = self.move or {}
         if any(detail is d for d in (m.get("play"), m.get("ended"), (m.get("leaving") or (None,))[0])):
             return True
+        return self.waits_for_cues(detail)
+
+    def waits_for_cues(self, detail):
+        """Whether an event waits for the track's cue list to be told."""
         return any(detail is waiting[2] for waiting in self.unmatched_cues)
 
     def defer_cue(self, lo, hi, detail, loop=None):

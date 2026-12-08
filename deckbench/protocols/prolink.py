@@ -725,6 +725,7 @@ class Prolink(Protocol):
         self.wave_failed = {}               # key: (when, why) of the last read that failed, tried again after a minute
         self.wave_busy = None               # the key being read now
         self.wave_lock = threading.Lock()
+        self.guard_reads = {}           # (player, button, guard): when guard_check read its pad, for its press
         self.ports = ports
         self.claim = claim
         # Set when every socket that listens is bound (see listening()): a packet sent before is not lost for want of a listener.
@@ -2218,9 +2219,7 @@ class Prolink(Protocol):
                 api("command", "cue-up")
         elif "press" in params:
             if params.get("guard"):
-                ok, why = self.guarded(device, str(params["press"]), params["guard"])
-                if not ok:
-                    return False, why
+                return self.guarded_press(device, str(params["press"]), params["guard"], api)
             code, body = api("command", str(params["press"]))
         else:
             return False, "a player step needs `press` or `load`"
@@ -2228,58 +2227,145 @@ class Prolink(Protocol):
             return False, body.get("error", "refused (%d)" % code)
         return True, "sent to player %d (not confirmed: expect_player checks what it does)" % number
 
-    def guarded(self, device, button, guard):
-        """Whether a hot cue press with a `guard` may go: the player has the guard's track loaded, and its cue list,
-        read now, has the pad at `ms` for a delete, or the pad empty for one that sets a cue ({"empty": true}).
-        (ok, why not)."""
-        st = device.get("status") or {}
+    GUARD_FRESH = 5.0       # seconds a guard's cue list read before a step's beat still holds when its press goes
+    CLEAR_WAIT = 2.0        # seconds a deleted pad has to show empty in a fresh cue list
+
+    def guard_check(self, params):
+        """A guarded `player` step's cue list, read before the step waits for its beat (see `guarded`): (ok, why)."""
         try:
-            track = (int(guard["source"]), int(guard["slot"]), int(guard["rbid"]))
-            pad = int(guard["pad"])
+            number = int(params["player"])
         except (KeyError, TypeError, ValueError):
-            return False, "a guard needs source, slot, rbid and pad"
-        if (st.get("source"), st.get("slot"), st.get("rbid")) != track:
-            return False, "player %d has another track loaded: hot cue pad %d left as it is" % (device["number"], pad)
+            return False, "a player step needs `player`, a player number"
+        device = next((d for d in self.control_devices() if d["online"] and d["number"] == number), None)
+        if device is None:
+            return False, "no player %d on the link" % number
+        ok, why = self.guarded(device, str(params.get("press")), params.get("guard"))
+        if ok:
+            self.guard_reads[self.guard_key(number, params.get("press"), params["guard"])] = time.monotonic()
+        return ok, why
+
+    @staticmethod
+    def guard_key(number, button, guard):
+        return number, str(button), json.dumps(guard, sort_keys=True)
+
+    def guarded_press(self, device, button, guard, api):
+        """A hot cue press with a `guard`: its cue list (read now, or by `guard_check` just before), then the track and
+        transport again right before the button goes down. A delete is said done only once a fresh cue list shows
+        the pad empty. (ok, message)."""
+        number = device["number"]
+        read = self.guard_reads.pop(self.guard_key(number, button, guard), None)
+        if read is None or time.monotonic() - read > self.GUARD_FRESH:
+            ok, why = self.guarded(device, button, guard)
+            if not ok:
+                return False, why
+        now = next((d for d in self.control_devices() if d["online"] and d["number"] == number), None)
+        ok, why = self.guard_holds(now, guard)
+        if not ok:
+            return False, why
+        code, body = api("command", button)
+        if code >= 300:
+            return False, body.get("error", "refused (%d)" % code)
+        if button not in transport.HOT_CUE_DELETES:
+            return True, "sent to player %d (not confirmed: expect_player checks what it does)" % number
+        pad, end = int(guard["pad"]), time.monotonic() + self.CLEAR_WAIT
+        while True:
+            time.sleep(0.3)
+            there = self.read_pad(now, pad)
+            if there == []:
+                return True, "hot cue pad %d of player %d cleared: a fresh cue list shows it empty" % (pad, number)
+            if time.monotonic() >= end:
+                return False, "hot cue pad %d of player %d %s: not cleared, check it by hand" % (
+                    pad, number, "was not read again" if there is None else "still holds a cue")
+
+    def read_pad(self, device, pad):
+        """The cues of one pad of a player's track, from a cue list read now: a list, or None if it was not read."""
         key, sender, source, why = self.wave_key(device)
         if key is None:
-            return False, "the hot cues of player %d cannot be read (%s): pad %d left as it is" % (
-                device["number"], why, pad)
+            return None
         from ..waveforms import read_track_cues
         asked = time.time()
         try:
             cues = read_track_cues(source["ip"], sender.address, sender.number, key[3], key[4], self.ports.query)
-        except (ValueError, OSError, EOFError) as error:
-            return False, "the hot cues of player %d were not read (%s): pad %d left as it is" % (
-                device["number"], error, pad)
+        except (ValueError, OSError, EOFError):
+            return None
         with self.wave_lock:
             entry = self.waves.get(key)
             if entry is not None:
                 entry.update(cues=cues, cues_at=asked)
-        there = [cue for cue in cues if cue["slot"] == pad]
+        return [cue for cue in cues if cue["slot"] == pad]
+
+    @staticmethod
+    def guard_holds(device, guard):
+        """The part of a guard a status tells, checked again right before the press: the track, and the player
+        stopped when the guard says `stopped`. (ok, why not)."""
+        if device is None:
+            return False, "the player left the link: hot cue pad left as it is"
+        st, pad = device.get("status") or {}, guard.get("pad")
+        try:
+            track = (int(guard["source"]), int(guard["slot"]), int(guard["rbid"]))
+        except (KeyError, TypeError, ValueError):
+            return False, "a guard needs source, slot, rbid and pad"
+        if (st.get("source"), st.get("slot"), st.get("rbid")) != track:
+            return False, "player %d has another track loaded: hot cue pad %s left as it is" % (device["number"], pad)
+        if guard.get("stopped") and (st.get("play") or st.get("state") in ("playing", "looping", "cue playing")):
+            return False, "player %d is playing: hot cue pad %s left as it is" % (device["number"], pad)
+        return True, ""
+
+    def guarded(self, device, button, guard):
+        """Whether a hot cue press with a `guard` may go. The button is that pad's (`hot-cue-N` or `hot-cue-delete-N`,
+        N its `pad`). The player has the guard's track, is stopped if the guard says `stopped`, and its cue list, read
+        now, has the pad empty for a set ({"empty": true}), else a hot cue there: at `ms` (to 1 ms) if the guard says
+        it, and a loop or not as its `loop` says. A delete needs `ms` and a cue that is no loop. (ok, why not)."""
+        if not isinstance(guard, dict):
+            return False, "a guard is a dict"
+        try:
+            pad = int(guard["pad"])
+        except (KeyError, TypeError, ValueError):
+            return False, "a guard needs source, slot, rbid and pad"
+        delete = button in transport.HOT_CUE_DELETES
+        if button not in ("hot-cue-%d" % pad, "hot-cue-delete-%d" % pad):
+            return False, "%s is not a press of hot cue pad %d: left as it is" % (button, pad)
+        if delete and (guard.get("empty") or guard.get("ms") is None or guard.get("loop")):
+            return False, "a delete's guard needs the hot cue's `ms`: pad %d left as it is" % pad
+        ok, why = self.guard_holds(device, guard)
+        if not ok:
+            return False, why
+        there = self.read_pad(device, pad)
+        if there is None:
+            return False, "the hot cues of player %d were not read: pad %d left as it is" % (device["number"], pad)
         if guard.get("empty"):
-            return (False, "pad %d of player %d holds a hot cue now: left as it is" % (pad, device["number"]))                 if there else (True, "")
-        if guard.get("ms") is None or not any(abs(cue["ms"] - float(guard["ms"])) <= 1 for cue in there):
-            return False, "pad %d of player %d does not hold the hot cue Deckbench made: left as it is" % (
-                pad, device["number"])
+            return (False, "pad %d of player %d holds a hot cue now: left as it is" % (pad, device["number"])) \
+                if there else (True, "")
+        held = [cue for cue in there
+                if (guard.get("ms") is None or abs(cue["ms"] - float(guard["ms"])) <= 1)
+                and ("loop" not in guard and not delete or bool(cue.get("loop")) == bool(guard.get("loop")))]
+        if not held:
+            return False, "pad %d of player %d does not hold the hot cue %s: left as it is" % (
+                pad, device["number"], "Deckbench made" if guard.get("ms") is not None else "the scenario needs")
         return True, ""
 
     @staticmethod
     def start_check(n, st, step):
-        """A recorded take's sync and pitch of player `n` as it began (the step's `start`, {"sync", "pitch"}, within
-        its match's pitch range) against its status now."""
+        """A recorded take's sync and pitch of player `n` as it began (the step's `start`, {"sync", "pitch", "master"},
+        within its match's pitch range) against its status now. The replay presses SYNC and MASTER itself. The pitch
+        fader of the tempo master and of a player without sync is the owner's to set."""
         items, start, near = [], step["start"], (step.get("match") or {}).get("pitch") or {}
         if bool(st.get("sync")) != bool(start.get("sync")):
-            items.append((False, "player %d: turn sync %s, as when the mix was recorded"
+            items.append((True, "player %d: the replay turns sync %s, as when the mix was recorded"
                           % (n, "on" if start.get("sync") else "off")))
         pitch, want = st.get("pitch"), start.get("pitch")
-        if want is not None and start.get("sync") and not st.get("master"):
+        if want is None:
+            return items
+        if start.get("master") and not st.get("master"):
             items.append((True, "player %d: its pitch is checked once the replay makes it the tempo master" % n))
-        elif want is not None:
-            if pitch is None or not near.get("min", want) <= pitch <= near.get("max", want):
-                items.append((False, "player %d: set its pitch to %+.2f %% (it is at %s), as when the mix was recorded"
-                              % (n, want, "?" if pitch is None else "%+.2f %%" % pitch)))
-            else:
-                items.append((True, "player %d: pitch %+.2f %%" % (n, pitch)))
+        elif st.get("sync") and not st.get("master"):
+            items.append((False, "player %d: its pitch fader cannot be read while it follows the master: turn sync "
+                                 "off and set its pitch to %+.2f %%, as when the mix was recorded" % (n, want)))
+        elif pitch is None or not near.get("min", want) <= pitch <= near.get("max", want):
+            items.append((False, "player %d: set its pitch to %+.2f %% (it is at %s), as when the mix was recorded"
+                          % (n, want, "?" if pitch is None else "%+.2f %%" % pitch)))
+        else:
+            items.append((True, "player %d: pitch %+.2f %%" % (n, pitch)))
         return items
 
     def known_track(self, source, slot, rbid):
@@ -2401,6 +2487,8 @@ class Prolink(Protocol):
             return self.mixer_do(params)
         if name == "player":
             return self.player_do(params)
+        if name == "player_guard":
+            return self.guard_check(params)
         return None
 
     def handle_api(self, parts, query):

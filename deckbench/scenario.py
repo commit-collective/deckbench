@@ -59,6 +59,13 @@ A recorded mix puts it after each PLAY done on a beat, to see how close the repl
 A `player` step can have `only_if`, a match against that player (as in `expect_player`): when it does not hold, the step
 is not done and fails, and the scenario goes on.
 
+A hot cue press (`hot-cue-N`, `hot-cue-delete-N`) can have a `guard`, what that pad must hold before it goes:
+{"source", "slot", "rbid", "pad"} and `empty` (true: the pad is empty), else `ms` (the hot cue's place, to 1 ms) and
+`loop` (whether it is a loop), and `stopped` (true: the player is not playing). The pad is the button's. The bench reads
+the pad's cue list when the step's time comes, before it waits for its beat, and checks the track and the transport
+again right before the press. A guarded delete is done only once a cue list read after it shows the pad empty. A guard
+that does not hold fails the step, and a `required` one ends the scenario.
+
 Any step can have `when`, a match against the device under test (as in `expect_unit`): the step is done only if it holds
 at that moment, so a scenario can bring a device that keeps its state to where it starts: {"do": "unit", "press": "sync",
 "when": {"synced": false}}.
@@ -139,6 +146,8 @@ class Scenario:
                 raise ScenarioError("step %r: on_beat's beat is 1 to 4" % (step,))
         if "only_if" in step and (do != "player" or not isinstance(step["only_if"], dict)):
             raise ScenarioError("step %r: only_if is a match against the player, on a player step" % (step,))
+        if "guard" in step and (do != "player" or not isinstance(step["guard"], dict) or "press" not in step):
+            raise ScenarioError("step %r: guard is what a hot cue pad holds, on a player step's press" % (step,))
         target = step.get("phase_to")
         if target is not None and (do != "expect_player" or not isinstance(target, dict)
                                    or sum(k in target for k in ("player", "master")) != 1):
@@ -176,6 +185,13 @@ class Scenario:
                     break
                 sleep(min(wait, 0.2))
             began_step = time.time()
+            if step.get("do") == "player" and step.get("guard"):     # its pad read before its beat, not on it
+                ok, message = world.protocol_action("player_guard", step)
+                if not ok:
+                    report(step, False, message)
+                    if step.get("required"):
+                        break
+                    continue
             timed = self.wait_beat(world, step, cancel)
             if timed is False:
                 return results

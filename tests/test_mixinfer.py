@@ -405,7 +405,7 @@ class Sent(unittest.TestCase):
                 d.run(3)
                 self.assertEqual(d.stop(), ["reloop-exit", "beat-jump-forward-8"])
                 self.assertEqual([x["press"] for x in d.scenario["steps"] if x.get("press") and not x.get("inferred")],
-                                 ["play-pause", "beat-loop-4", "loop-in"])
+                                 ["sync-off", "play-pause", "beat-loop-4", "loop-in"])
 
     def test_a_step_is_done_only_if_the_player_is_as_it_was(self):
         world = World()

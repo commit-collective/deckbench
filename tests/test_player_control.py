@@ -329,8 +329,9 @@ class PlayerControl(unittest.TestCase):
                 for press, _ in presses:
                     post("player/%s/command/%s?number=2" % (self.ip, press))
                 got = post("mix/stop")["scenario"]
-                problems = got.get("problems", [])          # the player plays when it begins, nothing else
-                self.assertEqual([x for x in problems if "was playing when the recording began" not in x], [])
+                problems = got.get("problems", [])          # it plays when it begins, H before its cues were read
+                self.assertEqual([x for x in problems if "was playing when the recording began" not in x
+                                  and "before Deckbench had read the track's hot cues" not in x], [])
                 scenario = Scenario({"steps": got["steps"]})
                 commands = [step for step in scenario.steps if step.get("press") in transport.NXS2_EXTRA_BUTTONS]
                 self.assertEqual([step["press"] for step in commands], [press for press, _ in presses])
@@ -344,6 +345,14 @@ class PlayerControl(unittest.TestCase):
                     self.assertEqual(guard["match"]["rbid"], self.player.rbid)
                     self.assertEqual(guard["match"]["model"], "XDJ-1000MK2")
                     self.assertTrue(scenario.do(self.world, guard, 0)[0])
+                    if command.get("guard"):                # a recall: the pad must hold a cue, never set here
+                        self.assertNotIn("empty", command["guard"])
+                        with patch.object(self.net, "read_pad", return_value=[]):
+                            self.assertFalse(scenario.do(self.world, command, 0)[0])
+                        cue = [{"slot": command["guard"]["pad"], "ms": 1000, "loop": False}]
+                        with patch.object(self.net, "read_pad", return_value=cue):
+                            self.assertTrue(scenario.do(self.world, command, 0)[0])
+                        continue
                     self.assertTrue(scenario.do(self.world, command, 0)[0])
                     if command["press"] in ("beat-loop-0.25", "reloop-exit"):
                         result = next(step for step in scenario.steps[i + 1:]
