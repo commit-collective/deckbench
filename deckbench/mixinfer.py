@@ -152,7 +152,7 @@ class Follower:
         cue = self.cue_at(lo, hi, loop_only=loop is not None)
         if cue is None:
             return
-        detail.update(press=cue["press"], cue_beat=cue["beat"])
+        detail.update(press=cue["press"], cue_beat=cue["beat"], cue_ms=cue["ms"], cue_loop=cue["loop"])
         if loop is not None:
             detail["cue_loop"] = True
             loop["start"] = cue["beat"]
@@ -305,7 +305,7 @@ class Follower:
         if size and not loop:
             detail["press"] = jump_name(size, d > 0)
         elif cue and (loop is None or ended is not None):
-            detail.update(press=cue["press"], cue_beat=cue["beat"])
+            detail.update(press=cue["press"], cue_beat=cue["beat"], cue_ms=cue["ms"], cue_loop=cue["loop"])
             at = max(m["prev_t"] - 0.1, min(m["t"], new.t - (new.mid - cue["beat"]) / self.rate))
             detail.update(at=at, **self.beat_of(start - (m["t"] - at) * self.rate))
             if ended is not None:                       # the hot cue left the loop by itself

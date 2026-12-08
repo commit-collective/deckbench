@@ -140,12 +140,13 @@ def decode_grid(data):
 
 def decode_cues_ext(data):
     """The cues of a newer cue list: entries that begin with their own length, little-endian, with the hot cue at
-    byte 4 (0 a memory cue), 1 for a cue or 2 for a loop at byte 6, and the time in milliseconds at byte 12."""
+    byte 4 (0 a memory cue), 1 for a cue or 2 for a loop at byte 6, and the time in milliseconds at byte 12. A list
+    that does not decode in full raises ValueError: a pad missing from it may be one cut off."""
     cues, at = [], 0
-    while at + 20 <= len(data):
-        size = struct.unpack_from("<I", data, at)[0]
+    while at < len(data):
+        size = struct.unpack_from("<I", data, at)[0] if at + 20 <= len(data) else 0
         if size < 20 or at + size > len(data):
-            break
+            raise ValueError("cue list cut short at byte %d of %d" % (at, len(data)))
         slot, kind, ms = data[at + 4], data[at + 6], struct.unpack_from("<I", data, at + 12)[0]
         if slot <= 8 and kind in (1, 2):
             cues.append({"slot": slot, "ms": float(ms), "loop": kind == 2})
@@ -155,7 +156,10 @@ def decode_cues_ext(data):
 
 def decode_cues(data):
     """The cues of an older list: 36 bytes each, a loop at byte 0, in use at byte 1, slot at byte 2
-    (0 is a memory cue), and time in 150ths of a second at byte 12."""
+    (0 is a memory cue), and time in 150ths of a second at byte 12. A list that is not whole entries raises
+    ValueError."""
+    if len(data) % 36:
+        raise ValueError("cue list of %d bytes, not whole entries" % len(data))
     cues = []
     for at in range(0, len(data) - 35, 36):
         if data[at + 1] and data[at + 2] <= 8:
@@ -166,7 +170,8 @@ def decode_cues(data):
 
 def read_track_cues(address, source, number, slot, rbid, query_port=12523, timeout=5):
     """The cues stored with a track: [{"slot", "ms", "loop"}], asked as read_track_waveforms does. The newer list is
-    asked first, then the older one, each in a session of its own: a player that does not know one may hang up."""
+    asked first, then the older one, each in a session of its own: a player that does not know one may hang up. Only
+    a list that decodes in full is returned, so that a pad missing from it is empty."""
     from .metadata import session
     from .protocols.prolink import message
     error = None

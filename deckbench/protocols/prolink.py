@@ -725,7 +725,6 @@ class Prolink(Protocol):
         self.wave_failed = {}               # key: (when, why) of the last read that failed, tried again after a minute
         self.wave_busy = None               # the key being read now
         self.wave_lock = threading.Lock()
-        self.guard_reads = {}           # (player, button, guard): when guard_check read its pad, for its press
         self.ports = ports
         self.claim = claim
         # Set when every socket that listens is bound (see listening()): a packet sent before is not lost for want of a listener.
@@ -1997,9 +1996,10 @@ class Prolink(Protocol):
         for ip in list(self.held):
             self.release_held_cue(ip, "the bench stops or reconnects")
 
-    def press_player_button(self, device, button):
+    def press_player_button(self, device, button, check=None):
         """One press on a player that accepts the button (see protocols/transport.py),
-        sent from an address of the bench's own and its UDP 50001, as tested, in the player's format."""
+        sent from an address of the bench's own and its UDP 50001, as tested, in the player's format. check: see
+        transport.down. A press it stops is refused (409)."""
         if device["ip"] in self.held:
             return self.press_while_cue_held(device, button)
         online = [d for d in self.monitor.snapshot() if d["online"]]
@@ -2017,7 +2017,9 @@ class Prolink(Protocol):
                 if mix is not None and button in transport.EXTRA_COMMANDS and not device["unit"]:
                     on_press = lambda at: mix.command(device, button, at)
                 transport.press(lambda data: sender.send(sock, data, (device["ip"], self.ports.beat)), button,
-                                self.runtime.stopping.wait, self.button_slot(device), on_press=on_press)
+                                self.runtime.stopping.wait, self.button_slot(device), on_press=on_press, check=check)
+        except transport.Refused as refused:
+            return 409, {"error": str(refused)}
         except OSError as error:
             return 400, {"error": "could not send the button press: %s" % error}
         if button in transport.HOT_CUES or button in transport.HOT_CUE_DELETES:
@@ -2083,7 +2085,7 @@ class Prolink(Protocol):
                               source=source, slot=slot, track=track)
         return 202, {'sent': True, 'confirmed': False}
 
-    def player_api(self, parts, query):
+    def player_api(self, parts, query, check=None):
         """Arm a discovered player or request an explicit unicast action."""
         if len(parts) != 4 or parts[2] not in ("arm", "command", "metadata", "load"):
             return 404, {"error": "no such player control"}
@@ -2135,7 +2137,7 @@ class Prolink(Protocol):
             if not status.get("rbid") or status.get("track_type") != 1:
                 return 409, {"error": "load an analyzed rekordbox track before using hot cue, beat jump or loop controls"}
         if command in transport.EXTRA_COMMANDS or command in transport.BUTTONS:
-            return self.press_player_button(device, command)
+            return self.press_player_button(device, command, check)
         occupied = {d["number"] for d in self.monitor.snapshot() if d["online"]}
         sender = next((l for l in sorted(self.decks.values(), key=lambda link: not link.deck.enabled)
                        if not l.deck.unplugged and l.number not in occupied), None)
@@ -2203,8 +2205,8 @@ class Prolink(Protocol):
         device = next((d for d in self.control_devices() if d["online"] and d["number"] == number), None)
         if device is None:
             return False, "no player %d on the link" % number
-        api = lambda kind, value, extra=None: self.player_api(["player", device["ip"], kind, value],
-                                                              dict({"number": [str(number)]}, **(extra or {})))
+        api = lambda kind, value, extra=None, check=None: self.player_api(
+            ["player", device["ip"], kind, value], dict({"number": [str(number)]}, **(extra or {})), check)
         if "load" in params:
             slot = params.get("slot", "usb")
             slot = self.SLOTS.get(str(slot).lower(), slot)
@@ -2219,7 +2221,7 @@ class Prolink(Protocol):
                 api("command", "cue-up")
         elif "press" in params:
             if params.get("guard"):
-                return self.guarded_press(device, str(params["press"]), params["guard"], api)
+                return self.guarded_press(device, str(params["press"]), params["guard"], api, params.get("alive"))
             code, body = api("command", str(params["press"]))
         else:
             return False, "a player step needs `press` or `load`"
@@ -2227,11 +2229,11 @@ class Prolink(Protocol):
             return False, body.get("error", "refused (%d)" % code)
         return True, "sent to player %d (not confirmed: expect_player checks what it does)" % number
 
-    GUARD_FRESH = 5.0       # seconds a guard's cue list read before a step's beat still holds when its press goes
     CLEAR_WAIT = 2.0        # seconds a deleted pad has to show empty in a fresh cue list
 
     def guard_check(self, params):
-        """A guarded `player` step's cue list, read before the step waits for its beat (see `guarded`): (ok, why)."""
+        """A guarded `player` step's cue list, read before the step waits for its beat (see `guarded`), so that a
+        replay that cannot go ends early: (ok, why). Its press reads the pad again right before the button goes down."""
         try:
             number = int(params["player"])
         except (KeyError, TypeError, ValueError):
@@ -2239,30 +2241,25 @@ class Prolink(Protocol):
         device = next((d for d in self.control_devices() if d["online"] and d["number"] == number), None)
         if device is None:
             return False, "no player %d on the link" % number
-        ok, why = self.guarded(device, str(params.get("press")), params.get("guard"))
-        if ok:
-            self.guard_reads[self.guard_key(number, params.get("press"), params["guard"])] = time.monotonic()
-        return ok, why
+        return self.guarded(device, str(params.get("press")), params.get("guard"))
 
-    @staticmethod
-    def guard_key(number, button, guard):
-        return number, str(button), json.dumps(guard, sort_keys=True)
-
-    def guarded_press(self, device, button, guard, api):
-        """A hot cue press with a `guard`: its cue list (read now, or by `guard_check` just before), then the track and
-        transport again right before the button goes down. A delete is said done only once a fresh cue list shows
-        the pad empty. (ok, message)."""
+    def guarded_press(self, device, button, guard, api, alive=None):
+        """A hot cue press with a `guard`, checked whole right before the button goes down, after the connect's wait:
+        the track and transport from the latest status, the pad from a cue list read then. alive(), if given, must
+        still say yes then too (the recorder's take). A delete is said done only once a fresh cue list shows the pad
+        empty. (ok, message)."""
         number = device["number"]
-        read = self.guard_reads.pop(self.guard_key(number, button, guard), None)
-        if read is None or time.monotonic() - read > self.GUARD_FRESH:
-            ok, why = self.guarded(device, button, guard)
-            if not ok:
-                return False, why
-        now = next((d for d in self.control_devices() if d["online"] and d["number"] == number), None)
-        ok, why = self.guard_holds(now, guard)
-        if not ok:
-            return False, why
-        code, body = api("command", button)
+        seen = {}
+
+        def check():
+            if alive is not None and not alive():
+                return "the recording stopped: hot cue pad %s left as it is" % guard.get("pad")
+            now = next((d for d in self.control_devices() if d["online"] and d["number"] == number), None)
+            seen["device"] = now
+            ok, why = self.guarded(now, button, guard)
+            return None if ok else why
+        code, body = api("command", button, check=check)
+        now = seen.get("device") or device
         if code >= 300:
             return False, body.get("error", "refused (%d)" % code)
         if button not in transport.HOT_CUE_DELETES:
@@ -2318,6 +2315,8 @@ class Prolink(Protocol):
         it, and a loop or not as its `loop` says. A delete needs `ms` and a cue that is no loop. (ok, why not)."""
         if not isinstance(guard, dict):
             return False, "a guard is a dict"
+        if device is None:
+            return False, "the player left the link: hot cue pad left as it is"
         try:
             pad = int(guard["pad"])
         except (KeyError, TypeError, ValueError):

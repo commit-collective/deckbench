@@ -425,13 +425,17 @@ class CueLists(unittest.TestCase):
         self.assertEqual(waveforms.decode_cues_ext(new(0, 1, 5) + new(2, 1, 1500) + new(8, 2, 9000)),
                          [{"slot": 0, "ms": 5.0, "loop": False}, {"slot": 2, "ms": 1500.0, "loop": False},
                           {"slot": 8, "ms": 9000.0, "loop": True}])
-        self.assertEqual(waveforms.decode_cues_ext(b"\xff" * 40), [])
+        for cut in (b"\xff" * 40, new(1, 1, 5) + new(8, 1, 9000)[:30], new(1, 1, 5) + bytes(4)):
+            with self.assertRaises(ValueError):                 # pad 8 may be the one cut off: never "empty"
+                waveforms.decode_cues_ext(cut)
 
         def old(loop, used, slot, at):
             return bytes((loop, used, slot)) + bytes(9) + struct.pack("<I", at) + bytes(20)
         self.assertEqual(waveforms.decode_cues(old(0, 1, 0, 75) + old(0, 1, 1, 150) + old(1, 1, 3, 300) + old(0, 0, 2, 9)),
                          [{"slot": 0, "ms": 500.0, "loop": False}, {"slot": 1, "ms": 1000.0, "loop": False},
                           {"slot": 3, "ms": 2000.0, "loop": True}])
+        with self.assertRaises(ValueError):
+            waveforms.decode_cues(old(0, 1, 1, 150) + old(0, 1, 8, 300)[:20])
 
     def test_the_older_list_is_asked_when_the_newer_is_refused(self):
         asked = []

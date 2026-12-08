@@ -31,17 +31,20 @@ player's track title is read even when every player number from 1 to 4 is taken.
   three models.
 - Set a CUE or use a hot cue before PLAY. A PLAY from a place moved to while paused cannot be replayed.
 - A replay presses MASTER and SYNC as they were when the take began. RUN and the setup check the pitch fader of the
-  tempo master and of a player without SYNC, within 0.05 %. A move of that fader during the take cannot be replayed.
+  tempo master and of a player without SYNC, within 0.05 %, and the replay checks it again where a player turned
+  SYNC off or became the master. A move of that fader during the take cannot be replayed.
 - What a recording cannot replay exactly is shown live, with the player, the time and what to do instead. Such a take
   is kept as a draft, apart from the scenarios, and a replay refuses it.
 - `player` steps can press the pads of the three models.
 - A player cued where no hot cue is gets one on an empty pad during the recording, from H down. The replay starts
-  from it, and stops with a message if that pad no longer holds that cue.
+  from it, and stops with a message if that pad no longer holds that cue. Leave a player's pads and track alone while
+  a replay or a clear runs on it.
 - A recording deletes no hot cue. It lists the ones it made, and its `clear` scenario deletes them when you run it
   with the players stopped. A pad is said cleared only when the player's cue list shows it empty.
 - A PLAY from one of the DJ's hot cues is replayed as that hot cue. A CDJ-3000's place is matched to it within 40 ms.
 - `only_if` makes a `player` step depend on the player's state.
-- `guard` makes a hot cue press depend on what that pad holds on the player.
+- `guard` makes a hot cue press depend on what that pad holds on the player, read again right before the press. A
+  hot cue delete without a guard is not run.
 - `on_beat` makes a step wait for a beat of a deck, a player or the tempo master.
 - An expectation or player action marked `required` ends the scenario if it fails.
 - `phase_to` in an expectation says how far a player's beats are from another's.

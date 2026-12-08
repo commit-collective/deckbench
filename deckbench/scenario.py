@@ -62,9 +62,10 @@ is not done and fails, and the scenario goes on.
 A hot cue press (`hot-cue-N`, `hot-cue-delete-N`) can have a `guard`, what that pad must hold before it goes:
 {"source", "slot", "rbid", "pad"} and `empty` (true: the pad is empty), else `ms` (the hot cue's place, to 1 ms) and
 `loop` (whether it is a loop), and `stopped` (true: the player is not playing). The pad is the button's. The bench reads
-the pad's cue list when the step's time comes, before it waits for its beat, and checks the track and the transport
-again right before the press. A guarded delete is done only once a cue list read after it shows the pad empty. A guard
-that does not hold fails the step, and a `required` one ends the scenario.
+the pad's cue list when the step's time comes, before it waits for its beat, and checks it all again, the pad read anew,
+right before the button goes down. A guarded delete is done only once a cue list read after it shows the pad empty. A
+guard that does not hold fails the step, and a `required` one ends the scenario. A scenario with a delete, or a
+recorded press of a pad Deckbench made (`made_cue`), that has no guard is not run at all.
 
 Any step can have `when`, a match against the device under test (as in `expect_unit`): the step is done only if it holds
 at that moment, so a scenario can bring a device that keeps its state to where it starts: {"do": "unit", "press": "sync",
@@ -157,10 +158,31 @@ class Scenario:
         if do == "player" and ("press" in step) == ("load" in step):
             raise ScenarioError("step %r: player needs press or load" % (step,))
 
+    @staticmethod
+    def unguarded(step):
+        """Why a scenario with `step` is not run, or None: a hot cue delete, or a recorded mix's press of a pad
+        Deckbench made, with no guard. A mix recorded before guards came: it is recorded again."""
+        if step.get("do") != "player" or step.get("guard"):
+            return None
+        press = str(step.get("press") or "")
+        if press.startswith("hot-cue-delete-"):
+            return ("%s has no guard: a delete is run only with one, so this scenario is not run. Record the take "
+                    "again" % press)
+        if step.get("made_cue"):
+            return ("%s recalls a pad Deckbench made, with no guard: this scenario was recorded before guards, so it "
+                    "is not run. Record the take again" % press)
+        return None
+
     def run(self, world, clock=time.time, sleep=time.sleep, log=None, on_step=None, cancel=None):
         """Runs the steps against the World, at their times (`clock` and `sleep` can be replaced to test). The results.
         `on_step(step, ok, message)` is called after each step, and the run ends early when `cancel()` is true."""
         results = []
+        old = next((step for step in self.steps if self.unguarded(step)), None)
+        if old is not None:                             # never sent: it could set or delete the wrong cue
+            results.append((old, False, self.unguarded(old)))
+            if on_step:
+                on_step(old, False, results[-1][2])
+            return results
         self.skipped = self.unmet(world, clock, sleep, cancel)
         if self.skipped:
             return results

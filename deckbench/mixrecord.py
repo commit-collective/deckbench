@@ -70,8 +70,9 @@ class MixRecorder:
 
     def __init__(self, clock=time.time, titles=None, analysis=None, press=None, spawn=None):
         self.clock = clock
-        # (number, button, guard): presses a pad of a real player, not recorded, and says (ok, message). None: never.
-        # `guard` names the track and pad: the bench sends the set only to an empty pad of a stopped player
+        # (number, button, guard, alive): presses a pad of a real player, not recorded, and says (ok, message). None:
+        # never. `guard` names the track and pad: the bench sends the set only to an empty pad of a stopped player.
+        # alive() is asked right before the button goes down: the press goes only if it says yes
         self.press = press
         self.spawn = spawn or (lambda run: threading.Thread(target=run, daemon=True).start())
         # (source, slot, rbid): the track's grid and hot cues the bench read ({"grid", "cues", "cues_at"}), or None.
@@ -92,6 +93,7 @@ class MixRecorder:
         self.take = 0               # counts the takes, and Stop: a press of an earlier one is never sent
         self.closing = False        # Stop waits for the presses on their way: nothing new is made
         self.sending = 0            # presses on their way
+        self.going = 0              # of them, those past their last check: their button goes down whatever happens
         self.sent = threading.Condition(self.lock)
 
     @property
@@ -123,12 +125,22 @@ class MixRecorder:
                     self._forget(pad)
                 return
             self.sending += 1
+        went = []
+
+        def alive():                                    # right before the button goes down: only while it records
+            with self.lock:
+                if take != self.take or self.closing:
+                    return False
+                self.going += 1
+                went.append(True)
+                return True
         try:
-            ok, message = self.press(number, button, {k: v for k, v in guard.items() if k != "track"})
+            ok, message = self.press(number, button, {k: v for k, v in guard.items() if k != "track"}, alive)
         except Exception as error:                      # a press that failed must not stop the others
             ok, message = False, str(error)
         with self.lock:
             self.sending -= 1
+            self.going -= len(went)
             self.sent.notify_all()
             if take != self.take - (1 if self.closing else 0):
                 return                                  # a take that has ended without it
@@ -220,11 +232,7 @@ class MixRecorder:
                 waiting.append(i)
                 continue
             if self.analysis:
-                if kind == "jump":                      # the jumps before it take their landings first
-                    for jt, jn, jkind, jd in sorted(self.events[:i], key=lambda e: e[0]):
-                        if jn == n and jkind == "jump":
-                            landing(p, jt, jd)
-                precise(self.players, [self.events[i]], self.analysis, self.made)
+                precise(self.players, [self.events[i]], self.analysis, self.made, self.events)
             what = problem_of(kind, d, p, self.first_cues, self.made)
             if what:
                 self._lost(t, n, what, event=True)
@@ -462,8 +470,20 @@ class MixRecorder:
             if button in HOT_CUES:                      # what the pad held before: unknown if no cue list was read
                 self._know_cues(st)
                 track = (st.get("source"), st.get("slot"), st.get("rbid"))
+                data = self.analysis(*track) if self.analysis else None
+                cue = next((c for c in (data or {}).get("cues") or () if c["slot"] == int(button.rsplit("-", 1)[1])),
+                           None)
                 if track not in self.first_cues:
                     detail["unknown_cues"] = True
+                elif cue is not None:                   # the cue it recalls: the replay checks the pad holds it
+                    detail.update(cue_ms=cue["ms"], cue_loop=cue["loop"])
+            elif button.startswith("hot-cue-delete-"):  # the cue it deleted, if a cue list had it: the replay's guard
+                track = (st.get("source"), st.get("slot"), st.get("rbid"))
+                data = self.analysis(*track) if self.analysis else None
+                cue = next((c for c in (data or {}).get("cues") or () if c["slot"] == int(button.rsplit("-", 1)[1])),
+                           None)
+                if cue is not None:
+                    detail.update(cue_ms=cue["ms"], cue_loop=cue["loop"])
             self.events.append((at, number, "button", detail))
 
     def master_beat(self, number, t):
@@ -561,12 +581,12 @@ class MixRecorder:
             add("sync_on")
         elif prev["sync"] and not st["sync"]:           # its fader sets its tempo from now: the replay checks it
             add("sync_off", **({} if st.get("pitch") is None else {"pitch": round(st["pitch"], 2)}))
-        if st["master"] and not prev["master"]:
-            add("master")
+        if st["master"] and not prev["master"]:         # its fader sets the tempo from now: the replay checks it
+            add("master", **({} if st.get("pitch") is None else {"pitch": round(st["pitch"], 2)}))
         pitch, follows = st.get("pitch"), st["sync"] and not st["master"]
         if follows or follows != (prev["sync"] and not prev["master"]):
             p["pitch"] = pitch                          # synced to another player, or it just began or ended so
-        elif pitch is not None and p["pitch"] is not None and abs(pitch - p["pitch"]) >= PITCH_STEP:
+        elif pitch is not None and p["pitch"] is not None and pitch_moved(p["pitch"], pitch):
             p["pitch"] = pitch                          # its fader: the tempo master's, or a player's without sync
             add("pitch", value=pitch)
         elif p["pitch"] is None:
@@ -581,7 +601,8 @@ class MixRecorder:
 
     def stop(self, name=None):
         """Ends the recording: the scenario (a dict, with its `notes`). Nothing heard gives a scenario with no steps.
-        It first waits for the presses on their way (STOP_WAIT seconds at most) and sends no new one. It deletes
+        It first waits for the presses on their way (STOP_WAIT seconds at most) and sends no new one: a press still
+        on its way after that is stopped before its button goes down, or waited for if it is past that point. It deletes
         nothing: `made_pads` lists the pads Deckbench made, and `clear` is the scenario that deletes them, to run
         with the players stopped when the owner is done with the take."""
         with self.lock:
@@ -590,6 +611,8 @@ class MixRecorder:
             end = time.monotonic() + STOP_WAIT
             while self.sending and time.monotonic() < end:
                 self.sent.wait(max(0.0, end - time.monotonic()))
+            while self.going:                           # a button going down now: up in HOLD, never after Stop
+                self.sent.wait(1.0)
             now = self.clock() - self.began if self.began is not None else 0.0
             for n, p in self.players.items():
                 self._learn(p, p["last"])
@@ -634,11 +657,15 @@ class MixRecorder:
         return scenario
 
 
-def precise(players, events, analysis, made=None):
+def precise(players, events, analysis, made=None, every=None):
     """What the tracks' hot cues tell of the plays and moves, once the bench has read them. A PLAY from where a hot cue
     of the DJ's is becomes that hot cue, which plays from there. A move whose landing a CDJ-3000 said exactly is matched
     to a hot cue within CUE_MS, and is no hot cue if none is that near."""
     made = made or {}
+    jumps = {}                                          # each player's jumps, of the whole take (`every`)
+    for t, n, kind, d in every if every is not None else events:
+        if kind == "jump":
+            jumps.setdefault(n, []).append(t)
     for t, n, kind, d in events:
         p = players.get(n) or {}
         if kind not in ("play", "jump") or not d.get("track", {}).get("rbid") or d.get("already"):
@@ -647,16 +674,16 @@ def precise(players, events, analysis, made=None):
         data, ours = analysis(*key) or {}, made.get(key, set())
         buttons = Prolink.extra_buttons({"name": p.get("name") or ""})
         if kind == "jump":
-            landed = landing(p, t, d)
+            landed = landing(p, t, d, jumps.get(n, ()))
             if landed is None or "cues" not in data:
                 continue
             cue = hot_cue_at(data, buttons, None, ms=landed[1], skip=ours)
             if cue and not cue["loop"] and not d.get("in_loop"):
-                d.update(press=cue["press"], cue_beat=cue["beat"], cue_ms=cue["ms"], at=landed[0])
+                d.update(press=cue["press"], cue_beat=cue["beat"], cue_ms=cue["ms"], cue_loop=False, at=landed[0])
                 d.pop("beat", None)
             elif (d.get("press") or "").startswith("hot-cue-") and (cue is None or cue["press"] != d["press"]):
                 # the beats said a cue, the milliseconds say not that one: a loop's exit too
-                for k in ("press", "cue_beat", "cue_ms", "at", "beat"):
+                for k in ("press", "cue_beat", "cue_ms", "cue_loop", "at", "beat"):
                     d.pop(k, None)
             continue
         stood = d.get("stood") or {}
@@ -673,16 +700,16 @@ def precise(players, events, analysis, made=None):
             d.pop("lost", None)
 
 
-def landing(p, t, d):
-    """Where a CDJ-3000 said it landed for a jump at `t`, (at, ms), kept with the jump. The jumps take the landings in
-    their order: each the first one after the landing of the jump before, up to 1.5 s before its status. None if it
-    said none."""
+def landing(p, t, d, jumps=()):
+    """Where a CDJ-3000 said it landed for a jump at `t`, (at, ms), kept with the jump: the one landing from 1.5 s
+    before its status to 0.1 s after it. A landing that another of the player's jumps (their times, `jumps`) could
+    have had too is no one's: a packet missed would give a jump another's place. None if there is no such landing."""
     if "landing" not in d:
-        after = p.get("landed_at", float("-inf"))
-        near = sorted((at, ms) for at, ms in p.get("landings", ()) if t - 1.5 <= at <= t + 0.1 and at > after)
-        d["landing"] = near[0] if near else None
-        if d["landing"] is not None:
-            p["landed_at"] = d["landing"][0]
+        def near(at, when):
+            return when - 1.5 <= at <= when + 0.1
+        mine = [(at, ms) for at, ms in p.get("landings", ()) if near(at, t)
+                and not any(near(at, other) for other in jumps if other != t)]
+        d["landing"] = mine[0] if len(mine) == 1 else None
     return d["landing"]
 
 
@@ -757,6 +784,10 @@ def problem_of(kind, d, p, first_cues, ours, final=True):
             return "pressed hot cue %s, set during the recording: set hot cues before recording" % PADS[slot - 1]
     if not final:
         return None
+    if (press.startswith("hot-cue-") and "delete" not in press and kind in ("jump", "play", "loop", "button")
+            and not d.get("made") and d.get("cue_ms") is None and not d.get("unknown_cues")):
+        return ("recalled hot cue %s where Deckbench did not know its cue, so the replay could not check the pad: "
+                "wait for the track's hot cues to show before using it" % PADS[int(press.rsplit("-", 1)[1]) - 1])
     if kind == "play" and d.get("unconfirmed"):
         return ("PLAY from hot cue %s before the player was seen to set it there: wait a moment at the cue before "
                 "PLAY" % PADS[d["made"] - 1])
@@ -841,7 +872,6 @@ def build(players, events, name, titles=None):
         setup.append({"at": 0.5, "do": "expect_player", "player": n, "match": {"rbid": st["rbid"]}, "within": 10,
                       "required": True})
     began = {n: p for n, p in sorted(players.items()) if p["first_t"] <= JOINED}
-    mastered = any(p["first"].get("master") for p in began.values())
     for n, p in began.items():
         st = p["first"]
         if st.get("master"):                    # MASTER, then SYNC as they were: the replay presses both
@@ -853,8 +883,7 @@ def build(players, events, name, titles=None):
         # and the pitch fader of the tempo master and of a player without sync, set by hand: checked before the
         # replay, and here once the master is
         start, match = {"sync": sync}, {"sync": sync}
-        if mastered:
-            match["master"] = bool(st.get("master"))
+        match["master"] = bool(st.get("master"))
         if st.get("pitch") is not None and (not sync or st.get("master")):
             start.update(pitch=round(st["pitch"], 2), master=bool(st.get("master")))
             match["pitch"] = pitch_range(st["pitch"])
@@ -946,8 +975,9 @@ def build(players, events, name, titles=None):
         elif kind == "sync_off":                # its fader where it was then: set by hand, checked here
             actions.append((at, {"do": "player", "player": n, "press": "sync-off"},
                             dict({"sync": False}, **({"pitch": pitch_range(d["pitch"])} if "pitch" in d else {})), 2))
-        elif kind == "master":
-            actions.append((at, {"do": "player", "player": n, "press": "master"}, {"master": True}, 2))
+        elif kind == "master":                  # its fader where it was then: set by hand, checked here
+            actions.append((at, {"do": "player", "player": n, "press": "master"},
+                            dict({"master": True}, **({"pitch": pitch_range(d["pitch"])} if "pitch" in d else {})), 2))
         elif kind == "pitch":
             note(at, "player %d: pitch to %+.2f %% (by hand)" % (n, d["value"]))
         elif kind == "loop":
@@ -988,6 +1018,8 @@ def build(players, events, name, titles=None):
                  "within": round(max(0.5, min(within, gap - 0.1)), 2)}
         if "on_beat" in step and not step.get("inferred"):      # and how close to that beat it came
             check["phase_to"] = {"player": step["on_beat"]["player"]}
+        if step.get("press") == "sync-off" or step.get("press") == "master" and "pitch" in match:
+            check["required"] = True            # a tempo not as it was: the replay goes no further
         steps.append(check)
     steps = sorted(setup + steps, key=lambda s: s["at"])
     scenario = {"name": name, "steps": steps}
@@ -1022,24 +1054,36 @@ def inferred(at, n, kind, d, model):
     return at, step, confirm or None, 1
 
 
+def hundredths(pitch):
+    return int(round(pitch * 100))
+
+
+def pitch_moved(was, now):
+    """A pitch fader move, in whole hundredths of a percent: PITCH_STEP or more."""
+    return abs(hundredths(now) - hundredths(was)) >= hundredths(PITCH_STEP)
+
+
 def pitch_range(pitch):
-    """The pitch a check takes for `pitch`, in percent: within PITCH_STEP."""
-    return {"min": round(pitch - PITCH_STEP, 2), "max": round(pitch + PITCH_STEP, 2)}
+    """The pitch a check takes for `pitch`, in percent: within PITCH_STEP, in whole hundredths."""
+    step = hundredths(PITCH_STEP)
+    return {"min": (hundredths(pitch) - step) / 100, "max": (hundredths(pitch) + step) / 100}
 
 
 def guarded(step, d, stopped=False):
-    """A hot cue press of a replay, with its guard: the pad holds a hot cue, the one Deckbench made at `made_ms` or the
-    DJ's at `cue_ms` when it is known, so that the press recalls it and never sets one. A made pad's press is
-    required: the replay ends there if the pad does not hold its cue."""
+    """A hot cue press of a replay, with its guard: the pad holds the hot cue Deckbench made at `made_ms`, or the DJ's
+    at `cue_ms` with its type, so that the press recalls it and never sets one. A press whose cue is not known gets a
+    guard without `ms`, which the replay refuses (problem_of makes it a problem). A made pad's press is required: the
+    replay ends there if the pad does not hold its cue. A delete pressed by hand gets the same guard: the bench sends it
+    only with `ms`, to a cue that is no loop."""
     press = step.get("press") or ""
-    if not press.startswith("hot-cue-") or press.startswith("hot-cue-delete-"):
+    if not press.startswith("hot-cue-"):
         return step
     track = d.get("track") or {}
     guard = {"source": track.get("source"), "slot": track.get("slot"), "rbid": track.get("rbid"),
              "pad": int(press.rsplit("-", 1)[1])}
     ms = d.get("made_ms") if d.get("made") else d.get("cue_ms")
     if ms is not None:
-        guard.update(ms=ms, loop=False)
+        guard.update(ms=ms, loop=bool(d.get("cue_loop")) and not d.get("made"))
     if stopped:
         guard["stopped"] = True
     step = dict(step, guard=guard)

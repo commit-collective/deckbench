@@ -168,9 +168,9 @@ def serve(world, host="127.0.0.1", port=8750, allow_origins=(), token=None, trac
     share_lock = threading.Lock()
     runner = Runner(world)
     journal = Journal()
-    def press(number, button, guard=None):
-        """A hot cue pad the recorder presses, with its guard: (ok, message)."""
-        return world.protocol_action("player", {"player": number, "press": button, "guard": guard})
+    def press(number, button, guard=None, alive=None):
+        """A hot cue pad the recorder presses, with its guard, while alive() says its take records: (ok, message)."""
+        return world.protocol_action("player", {"player": number, "press": button, "guard": guard, "alive": alive})
 
     mix = MixRecorder(titles=lambda source, slot, rbid: next(
         (found for found in (p.known_track(source, slot, rbid) for p in world.protocols if hasattr(p, "known_track"))

@@ -50,6 +50,10 @@ HOLD = 0.1                          # seconds a button is held
 SETTLE = 0.1                        # time to connect before a button press
 
 
+class Refused(Exception):
+    """A press its `check` stopped right before the button went down: nothing was pressed."""
+
+
 def packet(subtype, button=None, pressed=False, slot=None):
     """A connect (1) or disconnect (2), or a button going down or up (subtype 0). With a slot (1 to 4), in the
     CDJ-2000NXS2's little-endian format, otherwise in the CDJ-3000's."""
@@ -74,13 +78,18 @@ def packet(subtype, button=None, pressed=False, slot=None):
     return bytes(data)
 
 
-def down(send, button, pause, slot=None):
+def down(send, button, pause, slot=None, check=None):
     """Connect, then the button goes down, through send(datagram). pause(seconds) waits. If the press cannot be sent,
-    it is let go at once (up), so nothing is left held. slot: see packet."""
+    it is let go at once (up), so nothing is left held. slot: see packet. check(), if given, runs after the wait,
+    right before the button goes down: a reason it must not go (a string) disconnects and raises Refused."""
     key = (CDJ3000_BUTTONS if slot is None else LEGACY_BUTTONS)[button]
     pressed = packet(0, key, True, slot)
     send(packet(CONNECT, slot=slot))
     pause(SETTLE)
+    why = check() if check is not None else None
+    if why:
+        send(packet(DISCONNECT, slot=slot))
+        raise Refused(why)
     try:
         at = time.time()
         send(pressed)
@@ -103,10 +112,10 @@ def up(send, button, slot=None):
         raise errors[0]
 
 
-def press(send, button, pause, slot=None, on_press=None):
+def press(send, button, pause, slot=None, on_press=None, check=None):
     """One press: down, held for HOLD, up. The up is sent even if the hold was cut short. Never retried: PLAY/PAUSE
     is a toggle, and a second press would undo the first."""
-    at = down(send, button, pause, slot)
+    at = down(send, button, pause, slot, check)
     try:
         if on_press is not None:
             on_press(at)
