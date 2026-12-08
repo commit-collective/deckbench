@@ -236,28 +236,32 @@ class HotCues(unittest.TestCase):
                 self.assertEqual(d.notes, [])
 
 
-    def test_a_start_landing_on_the_djs_cue_drops_the_made_pad(self):
+    def test_a_landing_on_a_cue_set_during_the_take_is_matched_from_a_list_read_after(self):
         from deckbench.mixinfer import Follower
-        from deckbench.mixrecord import guarded
-        follower = Follower(lambda *a, **k: {}, ["hot-cue-2", "hot-cue-8"])
-        follower.analysis = {"grid": GRID, "cues": [{"slot": 8, "ms": round(ms(64)), "loop": False},
-                                                    {"slot": 2, "ms": round(ms(128)), "loop": False}]}
-        track = {"source": 2, "slot": 3, "rbid": 77}
-        detail = {"press": "hot-cue-8", "cue_beat": 64, "made": 8, "made_ms": round(ms(64)), "track": track}
-        follower.mark_cue(127.9, 128.1, detail)           # it played from the DJ's B at beat 128 after all
-        step = guarded({"do": "player", "player": 2, "press": detail["press"]}, detail)
-        self.assertEqual(step["guard"], dict(track, pad=2, ms=round(ms(128)), loop=False))
-        self.assertNotIn("required", step)
-        detail = {"press": "hot-cue-8", "cue_beat": 64, "made": 8, "made_ms": round(ms(64)), "track": track}
-        follower.mark_cue(63.9, 64.1, detail)             # on its own pad: still the pad Deckbench made
-        self.assertEqual(guarded({"press": "hot-cue-8"}, detail)["guard"]["ms"], round(ms(64)))
+        asked = []
+        follower = Follower(lambda *a, **k: {}, ["hot-cue-2"], ask=lambda: asked.append(True))
+        follower.learn({"grid": GRID, "cues": []}, fresh=1.0)
+        detail = {}
+        follower.defer_cue(127.9, 128.1, detail, t=5.0)         # no cue there when it landed
+        self.assertEqual(asked, [True])
+        cues = [{"slot": 2, "ms": round(ms(128)), "loop": False}]
+        follower.learn({"grid": GRID, "cues": cues}, fresh=4.0)  # a list asked for before the landing
+        self.assertNotIn("press", detail)
+        self.assertTrue(follower.waits_for_cues(detail))
+        follower.learn({"grid": GRID, "cues": cues}, fresh=5.5)
+        self.assertEqual(detail["press"], "hot-cue-2")
+        self.assertFalse(follower.waits_for_cues(detail))
+        other = {}
+        follower.defer_cue(299.9, 300.1, other, t=6.0)
+        follower.learn({"grid": GRID, "cues": cues}, fresh=6.5)  # still no cue there: it stays a problem
+        self.assertNotIn("press", other)
+        self.assertFalse(follower.waits_for_cues(other))
 
     def test_a_place_said_in_milliseconds_is_matched_within_40(self):
         data = {"grid": GRID, "cues": [{"slot": 1, "ms": round(ms(32)), "loop": False}]}
         buttons = ["hot-cue-1"]
         self.assertEqual(hot_cue_at(data, buttons, None, ms=round(ms(32)) + 35)["press"], "hot-cue-1")
         self.assertIsNone(hot_cue_at(data, buttons, None, ms=round(ms(32)) + 45))
-        self.assertIsNone(hot_cue_at(data, buttons, None, ms=round(ms(32)), skip={1}))
         self.assertEqual(hot_cue_at(data, buttons, 32)["press"], "hot-cue-1")
 
 

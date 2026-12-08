@@ -167,7 +167,8 @@ older players can be, gets the original blue style, the overview and the detail 
 
 The strip and overview mark hot cues by slot number, memory cues with **M**, and the deck's current cue with **C**
 when its position is known. Occupied hot-cue pads are highlighted. The list comes from the player that hosts the
-track's media. Deckbench asks for it again after a delete or a press on an empty pad.
+track's media. Deckbench asks for it again after a delete or a press on an empty pad, and when Record Mix looks for a
+hot cue the DJ set during a take.
 
 The card draws the detail behind the strip's beats and the overview under it, as a bench deck's waveform. Each beat
 is mapped to the track through the grid's own times, so a track whose tempo changes stays aligned. A CDJ-3000's

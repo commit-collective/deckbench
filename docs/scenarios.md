@@ -118,10 +118,10 @@ What is pressed on one of these players itself is worked out from what its statu
   recording. Replay checks the reported landing. A CDJ-3000 says its place to the millisecond, and a landing within
   40 ms of a hot cue is that cue. A place said so close to two jumps that it could be either one's is used for
   neither.
-- A PLAY from a player paused or cued on one of the DJ's hot cues is replayed as a press of that hot cue. A hot cue the
-  DJ set during the recording is not known to the replay: pressing it is a problem, from the player or from Deckbench.
-  So is a hot cue deleted from Deckbench, and a hot cue used before Deckbench read where its cue is. Each hot cue the
-  replay presses has a guard with that cue's place and type.
+- A PLAY from a player paused or cued on one of the DJ's hot cues is replayed as a press of that hot cue. A hot cue
+  the DJ set during the recording is read too: when a PLAY or a landing is on no hot cue Deckbench knows, it reads the
+  track's cue list again and looks once more. A hot cue deleted from Deckbench is a problem, and so is a hot cue used
+  before Deckbench read where its cue is. Each hot cue the replay presses has a guard with that cue's place and type.
 - Any other move of a whole number of beats that the model has a jump for is a beat jump.
 - A loop of 2 to 32 beats is known once it has gone round, and is made again with the beat loop of that length where it
   starts. A CDJ-3000 says its loop's length, short ones too. Half, double and RELOOP/EXIT follow, and PLAY resumes
@@ -133,47 +133,29 @@ problem too. A synced player that follows the master may change its tempo. When 
 master, its fader from then on is the one checked. Ejects stay timed `log` steps and notes. Mixer faders and EQ are
 done by hand.
 
-Set a CUE or use a hot cue before PLAY. A PLAY starts where the track loaded, where the player stopped, from one of
-the DJ's hot cues, or from the player's cue. A player cued somewhere that no hot cue keeps, with Player control on,
-gets one: after it stands at its cue for a moment, Deckbench presses an empty hot cue pad there, from H down, never
-one the DJ uses. The pad is pressed on the player during the recording, so the deck stores that exact place. The
-replay loads the track with it and presses that hot cue for the PLAY, or for CUE held then PLAY. Before that press it
-reads the pad again, right before the button goes down: if the pad no longer holds that cue, at that place, the replay
-ends there with a message. The read and the press are two messages to the player, so this holds only while nobody
-edits that player's pads or loads a track on it during the replay. The hot cue stays on the player, so the scenario replays as often as wanted, and the check before a replay lists
-each one.
+Start every track from a hot cue. Recording presses nothing on the players. To start a track somewhere, stop the
+player there, press an empty hot cue pad to set a hot cue, then start the track with that pad. The replay loads the
+track and presses that hot cue for the PLAY. Before that press it reads the pad again, right before the button goes
+down: if the pad no longer holds that cue, of that type and at that place, the replay ends there with a message, and
+it never sets a cue. The read and the press are two messages to the player, so this holds only while nobody edits that
+player's pads or loads a track on it during the replay. The hot cues stay on the player, so the scenario replays as
+often as wanted.
 
-Recording deletes nothing, not during the take, at Stop or for a draft. Stop waits for a pad press on its way: one
-not sent yet is not sent at all, and none goes out after Stop. Deckbench presses a pad only with a `guard`
-that it is empty on a stopped player. The pad is its own once a cue list read after the press has it where the player
-stood: within 40 ms on a CDJ-3000, in the same beat on the others. Wait a moment at the cue before PLAY, so that this
-is seen. A pad the player did not take, set somewhere else, or set too close to the PLAY, is left as it is and is a
-problem. The scenario lists the pads Deckbench made in `made_pads`, and its `clear` is the scenario that deletes them.
-`python -m deckbench.mixrecord --clear mix.json` makes it again from a saved scenario.
-
-Clearing is a step of its own: run the `clear` scenario with the players stopped, when done with the take. Before each
-delete it reads the pad and checks the track, the pad, that it holds a hot cue (not a loop) at the place Deckbench made
-it, and that the player is stopped. It checks all of it again, the pad read anew, right before the button goes down.
-Nobody edits that player's pads or loads a track on it while the clear runs. A pad counts as cleared only when a cue
-list read after the delete shows it empty. A cue list that does not arrive whole is no evidence of an empty pad. Otherwise the step says it is not cleared, to
-check by hand. A cue the DJ set again at the very same place cannot be told from the one Deckbench made.
-
-A PLAY from a place moved to while paused, by the jog wheel or a beat jump, is a problem. So is a PLAY from a cue no
-pad keeps: on a model without pads, with Player control off, with no free pad, before Deckbench read the track's hot
-cues, or a pad the player did not take. A player that was playing when the recording began, or came on the link
-during it, is a problem too.
+On a model with hot cue pads (a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2), a PLAY on no hot cue of the track is a
+problem: from the player's cue, from CUE held, or from a place where it was paused. A model without pads plays from
+where it loaded or stopped, and a PLAY from anywhere else is a problem on it. A player that was playing when the
+recording began, or came on the link during it, is a problem too.
 
 Each problem is shown under RECORD MIX as it happens, with the player, the time and what to do instead. A move the
 inference is still working out is shown once it has settled, a few seconds later. A take with problems is kept as a
 draft: its name begins with "Draft:", it says `"draft": true` and lists its `problems`, and it is kept in this browser
-apart from the scenarios. A replay refuses it with that list. The hot cues Deckbench made during that take stay on the
-players, listed in its `made_pads` and deleted by its `clear` scenario. A take with no problem is saved as a scenario.
+apart from the scenarios. A replay refuses it with that list. A take with no problem is saved as a scenario.
 A hot cue pressed from Deckbench before it read that track's hot cues is a problem: the replay could set a cue there
 instead of recalling one. Deckbench reads the cue list again after such a press, and the cue the replay checks for is
 the one that list has on the pad. Without that list the take is a draft.
 
-A scenario Record Mix made, and its `clear`, say `record_mix`, the version of Record Mix that made them. A replay or
-clear of another version, or of one made before versions, is not run: record the take again. A scenario written by hand
+A scenario Record Mix made says `record_mix`, the version of Record Mix that made it. A scenario of another version,
+one made before versions, or a `clear` an older version made, is not run: record the take again. A scenario written by hand
 has no `record_mix` and runs as it is. A move the inference waits to explain with a cue list that never comes is said after 10
 seconds.
 
@@ -219,16 +201,16 @@ to be online.
 A `player` step can have `only_if`, a match against that player as in `expect_player`. If the match fails, the
 command is skipped and the step fails.
 
-A hot cue press can have a `guard`, `{"source", "slot", "rbid", "pad"}` with `"ms"` or `"empty": true`, and optionally
-`"loop": false` and `"stopped": true`. The press must be that pad's `hot-cue-N` or `hot-cue-delete-N`, and a delete
+A hot cue press can have a `guard`, `{"source", "slot", "rbid", "pad"}` with `"ms"`, and optionally `"loop": false` and
+`"stopped": true`. The press must be that pad's `hot-cue-N` or `hot-cue-delete-N`, and a delete
 needs `ms`. Before the step waits for its time or beat, the bench reads that track's hot cues from the player. It sends
-the press only if the player has that track loaded and the pad is empty, or holds a cue at `ms` (within a millisecond)
-of the type `loop` says. With `stopped`, the player must not be playing. All of it is checked again, the pad read anew,
+the press only if the player has that track loaded and the pad holds a cue at `ms` (within a millisecond) of the type
+`loop` says. With `stopped`, the player must not be playing. All of it is checked again, the pad read anew,
 right before the button goes down, and the track and transport once more after that read. A track loaded in the moment
 between that last check and the button can still take the press, during a recording too. A delete is said done only when a cue list read after it shows the pad empty.
 Otherwise the step fails and the pad is left as it is. A cue list that does not decode in full counts as not read. A
-press with `ms` and no `empty` does not set a cue on an empty pad, as long as nobody edits that player's pads or loads
-a track on it while the step runs.
+guarded press does not set a cue on an empty pad, as long as nobody edits that player's pads or loads a track on it
+while the step runs.
 
 Any step can be done on a beat. `on_beat` names whose beat: `{"deck": 2}` (a bench deck), `{"player": 3}` (a real player)
 or `{"master": true}` (the tempo master, a deck or a player), with `"beat": 1` to 4 for a place in the bar. When the

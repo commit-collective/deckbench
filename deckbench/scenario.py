@@ -60,14 +60,14 @@ A `player` step can have `only_if`, a match against that player (as in `expect_p
 is not done and fails, and the scenario goes on.
 
 A hot cue press (`hot-cue-N`, `hot-cue-delete-N`) can have a `guard`, what that pad must hold before it goes:
-{"source", "slot", "rbid", "pad"} and `empty` (true: the pad is empty), else `ms` (the hot cue's place, to 1 ms) and
-`loop` (whether it is a loop), and `stopped` (true: the player is not playing). The pad is the button's. The bench reads
+{"source", "slot", "rbid", "pad"}, `ms` (the hot cue's place, to 1 ms), `loop` (whether it is a loop) and `stopped`
+(true: the player is not playing). The pad must hold a hot cue. The pad is the button's. The bench reads
 the pad's cue list when the step's time comes, before it waits for its beat, and checks it all again, the pad read anew,
 right before the button goes down. A guarded delete is done only once a cue list read after it shows the pad empty. A
 guard that does not hold fails the step, and a `required` one ends the scenario.
 
-A scenario Record Mix made, or its clear, says `record_mix`, the version of what it made (RECORD_MIX). One from another
-version is not run: record the take again.
+A scenario Record Mix made says `record_mix`, the version of what it made (RECORD_MIX). One from another version is
+not run, and neither is a clear an older version made: record the take again.
 
 Any step can have `when`, a match against the device under test (as in `expect_unit`): the step is done only if it holds
 at that moment, so a scenario can bring a device that keeps its state to where it starts: {"do": "unit", "press": "sync",
@@ -91,7 +91,7 @@ DECK_ACTIONS = ("on", "off", "play", "stop", "sync", "unsync", "master", "releas
                 "unplug", "plug", "silence")
 ACTIONS = DECK_ACTIONS + ("loss", "log", "expect", "expect_unit", "expect_deck", "unit", "mixer", "player", "expect_player")
 REQUIRES = ("unit", "adapter")
-RECORD_MIX = 3                  # what Record Mix makes now: a scenario or clear of another version is not run
+RECORD_MIX = 4                  # what Record Mix makes now: a scenario of another version is not run
 
 
 class ScenarioError(ValueError):
@@ -119,7 +119,7 @@ class Scenario:
 
     @staticmethod
     def recorded(data):
-        """Whether `data` is a scenario Record Mix made, or its clear, of any version."""
+        """Whether `data` is a scenario Record Mix made, of any version, or a clear an older version made."""
         return ("record_mix" in data or "made_pads" in data or "clear" in data
                 or str(data.get("name", "")).startswith("Clear the hot cues of")
                 or any(isinstance(s, dict) and ("inferred" in s or "made_cue" in s or "start" in s)

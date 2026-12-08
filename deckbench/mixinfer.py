@@ -38,13 +38,12 @@ def grid_beat(grid, ms):
     return i + (ms - grid[i][0]) * grid[i][2] / 100.0 / 60000.0
 
 
-def hot_cue_at(analysis, buttons, lo, hi=None, ms=None, loop_only=False, skip=()):
+def hot_cue_at(analysis, buttons, lo, hi=None, ms=None, loop_only=False):
     """The hot cue of a track (`analysis`, {"grid", "cues"}) that a place is on: {"press", "beat", "loop", "ms"}, or None.
-    The place is an interval of beats [lo, hi], or a time in the track (`ms`), as a CDJ-3000 says it. The pads in
-    `skip` are left out."""
+    The place is an interval of beats [lo, hi], or a time in the track (`ms`), as a CDJ-3000 says it."""
     data, found = analysis or {}, []
     for cue in data.get("cues") or []:
-        if not cue["slot"] or cue["slot"] in skip or (loop_only and not cue["loop"]):
+        if not cue["slot"] or (loop_only and not cue["loop"]):
             continue
         beat, press = grid_beat(data.get("grid"), cue["ms"]), "hot-cue-%d" % cue["slot"]
         if press not in buttons:
@@ -118,14 +117,17 @@ class Follower:
     """One player's place. `add(t, kind, **details)` adds an event and returns its details, filled in later. `buttons`
     are the presses its model takes."""
 
-    def __init__(self, add, buttons):
+    def __init__(self, add, buttons, ask=None):
         self.add, self.buttons = add, buttons
+        self.ask = ask                  # asks the bench to read the track's cue list again: a cue may be new
         self.place = self.move = self.loop = None
         self.saved = None               # (start, length) of its last loop: what RELOOP takes up again
         self.since = 0.0                # when its place last moved by itself: a press is not put before it
         self.offset = None              # how its bars lie on its beats
         self.analysis = None            # {"grid", "cues"} of its track
-        self.unmatched_cues = []        # landings that happened before the cue list arrived
+        # landings to match once a cue list comes: (lo, hi, detail, loop, t). With `t`, one no cue of the list matched
+        # at time t: only a list read after t tells, and one that does not match then stays unmatched
+        self.unmatched_cues = []
         self.rate = 0.0
         self.press = (None, -10.0)      # the last press the bench sent, and when
 
@@ -141,20 +143,22 @@ class Follower:
         self.saved = self.analysis = self.offset = None
         self.unmatched_cues.clear()
 
-    def learn(self, analysis):
+    def learn(self, analysis, fresh=None):
+        """The track's grid and hot cues. `fresh`: when its cue list was asked for, on the follower's clock."""
         self.analysis = analysis
         if analysis.get("grid") and "cues" in analysis:
-            for lo, hi, detail, loop in self.unmatched_cues:
-                self.mark_cue(lo, hi, detail, loop)
-            self.unmatched_cues.clear()
+            waiting = []
+            for lo, hi, detail, loop, t in self.unmatched_cues:
+                if t is not None and (fresh is None or fresh <= t):
+                    waiting.append((lo, hi, detail, loop, t))
+                else:
+                    self.mark_cue(lo, hi, detail, loop)
+            self.unmatched_cues = waiting
 
     def mark_cue(self, lo, hi, detail, loop=None):
         cue = self.cue_at(lo, hi, loop_only=loop is not None)
         if cue is None:
             return
-        if detail.get("made") is not None and cue["press"] != "hot-cue-%d" % detail["made"]:
-            for key in ("made", "made_ms", "unconfirmed"):      # another pad's cue: neither ours nor its guard
-                detail.pop(key, None)
         detail.update(press=cue["press"], cue_beat=cue["beat"], cue_ms=cue["ms"], cue_loop=cue["loop"])
         if loop is not None:
             detail["cue_loop"] = True
@@ -175,9 +179,14 @@ class Follower:
         """Whether an event waits for the track's cue list to be told."""
         return any(detail is waiting[2] for waiting in self.unmatched_cues)
 
-    def defer_cue(self, lo, hi, detail, loop=None):
+    def defer_cue(self, lo, hi, detail, loop=None, t=None):
+        """A landing matched later: once the track's cue list comes, or, when no cue of it matched at `t`, once a list
+        read after `t` comes. The DJ may have set that hot cue during the take."""
         if not (self.analysis or {}).get("grid") or "cues" not in self.analysis:
-            self.unmatched_cues.append((lo, hi, detail, loop))
+            self.unmatched_cues.append((lo, hi, detail, loop, None))
+        elif t is not None and "press" not in detail and self.ask is not None:
+            self.unmatched_cues.append((lo, hi, detail, loop, t))
+            self.ask()
 
     def started(self, prev, st, t, prev_t, detail):
         """It began to play: from a hot cue, if one is where it is and it stood elsewhere. `detail` is its play event."""
@@ -283,7 +292,7 @@ class Follower:
         lo, hi = new.lo - (new.t - m["prev_t"]) * self.rate, new.hi - (new.t - m["t"]) * self.rate
         if m.get("play") is not None:
             self.mark_cue(lo, hi, m["play"], m["started_loop"])
-            self.defer_cue(lo, hi, m["play"], m["started_loop"])
+            self.defer_cue(lo, hi, m["play"], m["started_loop"], m["t"])
             return
         d = new.mid - m["old"].mid
         room = (new.width + m["old"].width) / 2.0
@@ -315,7 +324,7 @@ class Follower:
                 detail["in_loop"] = ended["by_jump"] = loop["done"] = True
         saved = self.add(m["t"], "jump", **detail)
         if loop is None and ("press" not in saved or size):     # a hot cue may be what it landed on
-            self.defer_cue(lo, hi, saved)
+            self.defer_cue(lo, hi, saved, t=m["t"])
 
     def jump_size(self, d, room):
         size = min(JUMPS, key=lambda s: abs(abs(d) - s))

@@ -1673,6 +1673,13 @@ class Prolink(Protocol):
                     return found
         return None
 
+    def reread_cues(self, source, slot, rbid):
+        """Reads a track's cue list again soon, for a hot cue the DJ may have set since the last read."""
+        with self.wave_lock:
+            for k, entry in self.waves.items():
+                if (k[1], k[3], k[4]) == (source, slot, rbid) and "cues" in entry:
+                    entry["recheck_cues"] = min(entry.get("recheck_cues", time.time() + 0.5), time.time() + 0.5)
+
     def wave_key(self, device):
         """(key, sender, source, None) for a player's track whose waveform can be read, or (None, None, None, why).
         The key names the source that hosts the media (address, number, MAC), the slot, the track and the style."""
@@ -2228,7 +2235,7 @@ class Prolink(Protocol):
                 api("command", "cue-up")
         elif "press" in params:
             if params.get("guard"):
-                return self.guarded_press(device, str(params["press"]), params["guard"], api, params.get("alive"))
+                return self.guarded_press(device, str(params["press"]), params["guard"], api)
             code, body = api("command", str(params["press"]))
         else:
             return False, "a player step needs `press` or `load`"
@@ -2250,19 +2257,16 @@ class Prolink(Protocol):
             return False, "no player %d on the link" % number
         return self.guarded(device, str(params.get("press")), params.get("guard"))
 
-    def guarded_press(self, device, button, guard, api, alive=None):
+    def guarded_press(self, device, button, guard, api):
         """A hot cue press with a `guard`, checked whole right before the button goes down, after the connect's wait:
         the track and transport from the latest status, the pad from a cue list read then, and the track and
         transport once more from the status after that read. A track loaded in the moment between that last check
-        and the button can still take the press. alive(), if given, must
-        still say yes then too (the recorder's take). A delete is said done only once a fresh cue list shows the pad
-        empty. (ok, message)."""
+        and the button can still take the press. A delete is said done only once a fresh cue list shows the pad empty.
+        (ok, message)."""
         number = device["number"]
         seen = {}
 
         def check():
-            if alive is not None and not alive():
-                return "the recording stopped: hot cue pad %s left as it is" % guard.get("pad")
             def latest():
                 return next((d for d in self.control_devices() if d["online"] and d["number"] == number), None)
             seen["device"] = latest()
@@ -2323,8 +2327,7 @@ class Prolink(Protocol):
     def guarded(self, device, button, guard):
         """Whether a hot cue press with a `guard` may go. The button is that pad's (`hot-cue-N` or `hot-cue-delete-N`,
         N its `pad`). The player has the guard's track, is stopped if the guard says `stopped`, and its cue list, read
-        now, has the pad empty for a set ({"empty": true}), else a hot cue there: at `ms` (to 1 ms) if the guard says
-        it, and a loop or not as its `loop` says. A delete needs `ms` and a cue that is no loop. (ok, why not)."""
+        now, has a hot cue on the pad: at `ms` (to 1 ms) if the guard says it, and a loop or not as its `loop` says. A delete needs `ms` and a cue that is no loop. (ok, why not)."""
         if not isinstance(guard, dict):
             return False, "a guard is a dict"
         if device is None:
@@ -2336,7 +2339,7 @@ class Prolink(Protocol):
         delete = button in transport.HOT_CUE_DELETES
         if button not in ("hot-cue-%d" % pad, "hot-cue-delete-%d" % pad):
             return False, "%s is not a press of hot cue pad %d: left as it is" % (button, pad)
-        if delete and (guard.get("empty") or guard.get("ms") is None or guard.get("loop")):
+        if delete and (guard.get("ms") is None or guard.get("loop")):
             return False, "a delete's guard needs the hot cue's `ms`: pad %d left as it is" % pad
         ok, why = self.guard_holds(device, guard)
         if not ok:
@@ -2344,15 +2347,12 @@ class Prolink(Protocol):
         there = self.read_pad(device, pad)
         if there is None:
             return False, "the hot cues of player %d were not read: pad %d left as it is" % (device["number"], pad)
-        if guard.get("empty"):
-            return (False, "pad %d of player %d holds a hot cue now: left as it is" % (pad, device["number"])) \
-                if there else (True, "")
         held = [cue for cue in there
                 if (guard.get("ms") is None or abs(cue["ms"] - float(guard["ms"])) <= 1)
                 and ("loop" not in guard and not delete or bool(cue.get("loop")) == bool(guard.get("loop")))]
         if not held:
             return False, "pad %d of player %d does not hold the hot cue %s: left as it is" % (
-                pad, device["number"], "Deckbench made" if guard.get("ms") is not None else "the scenario needs")
+                pad, device["number"], "recorded" if guard.get("ms") is not None else "the scenario needs")
         return True, ""
 
     @staticmethod
@@ -2432,11 +2432,9 @@ class Prolink(Protocol):
                 items.append((False, "player %d is playing: stop it before the replay" % n))
             for step in (s for s in mine if isinstance(s.get("start"), dict) and int(s["player"]) == n):
                 items += self.start_check(n, st, step)
-        for s in steps:                 # what the replay leaves to the owner, and the hot cues Deckbench made
+        for s in steps:                 # what the replay leaves to the owner
             if s.get("by_hand"):
                 items.append((False, s["by_hand"]))
-            if isinstance(s.get("made_cue"), dict):
-                items.append((True, s.get("text") or "a hot cue Deckbench made"))
         loads = []
         for s in mine:
             if s["do"] == "player" and "load" in s:

@@ -1369,15 +1369,11 @@ $("mixrec").addEventListener("click", async () => {
   $("scdelete").hidden = false;
   setScenario(text);
   showProblems(sc.problems || []);
-  // the recorder deletes nothing: the pads it made stay, and its "clear" scenario deletes them when the owner runs it
-  const made = (sc.made_pads || []).length;
-  const later = made ? " " + made + " hot cue" + (made > 1 ? "s" : "") + " it made " + (made > 1 ? "stay" : "stays") +
-    " on the players: run its “clear” scenario with the decks stopped, or clear by hand." : "";
   if (drafts) return toast("Kept as a draft, “" + sc.name + "”: " + sc.problems.length + " thing" + (sc.problems.length > 1 ? "s" : "") +
-    " it cannot replay." + later);
+    " it cannot replay.");
   const notes = (sc.notes || []).length;
-  toast(sc.steps.length ? "Recorded as “" + sc.name + "”, kept in this browser" + (notes ? ". " + notes + " thing" + (notes > 1 ? "s" : "") + " to do by hand: see its notes" : "") + "." + later :
-    "Nothing was heard from real players.", sc.steps.length && !made ? "ok" : undefined);
+  toast(sc.steps.length ? "Recorded as “" + sc.name + "”, kept in this browser" + (notes ? ". " + notes + " thing" + (notes > 1 ? "s" : "") + " to do by hand: see its notes" : "") + "." :
+    "Nothing was heard from real players.", sc.steps.length ? "ok" : undefined);
 });
 (async () => { try { showMix(await (await transport.fetch("api/mix")).json()); } catch (e) { /* an older bench */ } })();
 
