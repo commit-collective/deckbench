@@ -332,7 +332,7 @@ class PlayerControl(unittest.TestCase):
                 problems = got.get("problems", [])          # it plays when it begins, H before its cues were read
                 self.assertEqual([x for x in problems if "was playing when the recording began" not in x
                                   and "before Deckbench had read the track's hot cues" not in x], [])
-                scenario = Scenario({"steps": got["steps"]})
+                scenario = Scenario({"steps": got["steps"], "record_mix": got.get("record_mix")})
                 commands = [step for step in scenario.steps if step.get("press") in transport.NXS2_EXTRA_BUTTONS]
                 self.assertEqual([step["press"] for step in commands], [press for press, _ in presses])
                 self.assertFalse([step["text"] for step in scenario.steps

@@ -88,7 +88,7 @@ class Deck:
 
     def stop(self):
         scenario = self.s.recorder.stop("test")
-        Scenario({"steps": scenario["steps"]})      # a draft too: the player plays when the recording begins
+        Scenario({"steps": scenario["steps"], "record_mix": scenario["record_mix"]})      # a draft too: the player plays when the recording begins
         self.scenario, self.problems = scenario, scenario.get("problems", [])
         self.steps = [x for x in scenario["steps"] if x.get("inferred")]
         self.notes = scenario.get("notes", [])
@@ -235,6 +235,22 @@ class HotCues(unittest.TestCase):
                 self.assertTrue(d.steps[1]["only_if"]["loop"])
                 self.assertEqual(d.notes, [])
 
+
+    def test_a_start_landing_on_the_djs_cue_drops_the_made_pad(self):
+        from deckbench.mixinfer import Follower
+        from deckbench.mixrecord import guarded
+        follower = Follower(lambda *a, **k: {}, ["hot-cue-2", "hot-cue-8"])
+        follower.analysis = {"grid": GRID, "cues": [{"slot": 8, "ms": round(ms(64)), "loop": False},
+                                                    {"slot": 2, "ms": round(ms(128)), "loop": False}]}
+        track = {"source": 2, "slot": 3, "rbid": 77}
+        detail = {"press": "hot-cue-8", "cue_beat": 64, "made": 8, "made_ms": round(ms(64)), "track": track}
+        follower.mark_cue(127.9, 128.1, detail)           # it played from the DJ's B at beat 128 after all
+        step = guarded({"do": "player", "player": 2, "press": detail["press"]}, detail)
+        self.assertEqual(step["guard"], dict(track, pad=2, ms=round(ms(128)), loop=False))
+        self.assertNotIn("required", step)
+        detail = {"press": "hot-cue-8", "cue_beat": 64, "made": 8, "made_ms": round(ms(64)), "track": track}
+        follower.mark_cue(63.9, 64.1, detail)             # on its own pad: still the pad Deckbench made
+        self.assertEqual(guarded({"press": "hot-cue-8"}, detail)["guard"]["ms"], round(ms(64)))
 
     def test_a_place_said_in_milliseconds_is_matched_within_40(self):
         data = {"grid": GRID, "cues": [{"slot": 1, "ms": round(ms(32)), "loop": False}]}

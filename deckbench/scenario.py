@@ -64,8 +64,10 @@ A hot cue press (`hot-cue-N`, `hot-cue-delete-N`) can have a `guard`, what that 
 `loop` (whether it is a loop), and `stopped` (true: the player is not playing). The pad is the button's. The bench reads
 the pad's cue list when the step's time comes, before it waits for its beat, and checks it all again, the pad read anew,
 right before the button goes down. A guarded delete is done only once a cue list read after it shows the pad empty. A
-guard that does not hold fails the step, and a `required` one ends the scenario. A scenario with a delete, or a
-recorded press of a pad Deckbench made (`made_cue`), that has no guard is not run at all.
+guard that does not hold fails the step, and a `required` one ends the scenario.
+
+A scenario Record Mix made, or its clear, says `record_mix`, the version of what it made (RECORD_MIX). One from another
+version is not run: record the take again.
 
 Any step can have `when`, a match against the device under test (as in `expect_unit`): the step is done only if it holds
 at that moment, so a scenario can bring a device that keeps its state to where it starts: {"do": "unit", "press": "sync",
@@ -89,6 +91,7 @@ DECK_ACTIONS = ("on", "off", "play", "stop", "sync", "unsync", "master", "releas
                 "unplug", "plug", "silence")
 ACTIONS = DECK_ACTIONS + ("loss", "log", "expect", "expect_unit", "expect_deck", "unit", "mixer", "player", "expect_player")
 REQUIRES = ("unit", "adapter")
+RECORD_MIX = 3                  # what Record Mix makes now: a scenario or clear of another version is not run
 
 
 class ScenarioError(ValueError):
@@ -101,6 +104,9 @@ class Scenario:
         if data.get("draft"):               # a recording that cannot replay exactly
             raise ScenarioError("%s is a draft, not replayed:\n%s" % (self.name, "\n".join(
                 str(problem) for problem in data.get("problems") or ["it has problems"])))
+        if self.recorded(data) and data.get("record_mix") != RECORD_MIX:
+            raise ScenarioError("%s was made by another version of Record Mix, so it is not run: its hot cue presses "
+                                "may not check the pads as they must. Record the take again" % self.name)
         self.requires = list(data.get("requires", []))
         for need in self.requires:
             if need not in REQUIRES:
@@ -110,6 +116,14 @@ class Scenario:
         self.steps = sorted((dict(s) for s in data.get("steps", [])), key=lambda s: float(s.get("at", 0)))
         for step in self.steps:
             self.check(step)
+
+    @staticmethod
+    def recorded(data):
+        """Whether `data` is a scenario Record Mix made, or its clear, of any version."""
+        return ("record_mix" in data or "made_pads" in data or "clear" in data
+                or str(data.get("name", "")).startswith("Clear the hot cues of")
+                or any(isinstance(s, dict) and ("inferred" in s or "made_cue" in s or "start" in s)
+                       for s in data.get("steps") or ()))
 
     @classmethod
     def load(cls, path):
@@ -158,31 +172,10 @@ class Scenario:
         if do == "player" and ("press" in step) == ("load" in step):
             raise ScenarioError("step %r: player needs press or load" % (step,))
 
-    @staticmethod
-    def unguarded(step):
-        """Why a scenario with `step` is not run, or None: a hot cue delete, or a recorded mix's press of a pad
-        Deckbench made, with no guard. A mix recorded before guards came: it is recorded again."""
-        if step.get("do") != "player" or step.get("guard"):
-            return None
-        press = str(step.get("press") or "")
-        if press.startswith("hot-cue-delete-"):
-            return ("%s has no guard: a delete is run only with one, so this scenario is not run. Record the take "
-                    "again" % press)
-        if step.get("made_cue"):
-            return ("%s recalls a pad Deckbench made, with no guard: this scenario was recorded before guards, so it "
-                    "is not run. Record the take again" % press)
-        return None
-
     def run(self, world, clock=time.time, sleep=time.sleep, log=None, on_step=None, cancel=None):
         """Runs the steps against the World, at their times (`clock` and `sleep` can be replaced to test). The results.
         `on_step(step, ok, message)` is called after each step, and the run ends early when `cancel()` is true."""
         results = []
-        old = next((step for step in self.steps if self.unguarded(step)), None)
-        if old is not None:                             # never sent: it could set or delete the wrong cue
-            results.append((old, False, self.unguarded(old)))
-            if on_step:
-                on_step(old, False, results[-1][2])
-            return results
         self.skipped = self.unmet(world, clock, sleep, cancel)
         if self.skipped:
             return results

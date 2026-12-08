@@ -1642,6 +1642,10 @@ class Prolink(Protocol):
         with self.wave_lock:
             if self.waves.get(key) is entry and entry.get("retry_cues") == retry:
                 entry.update({"retry_cues": time.time() + 30} if cues is None else {"cues": cues, "cues_at": asked})
+                if cues is not None:
+                    entry.pop("recheck_cues", None)
+                elif "recheck_cues" in entry:
+                    entry["recheck_cues"] = time.time() + 30
 
     def refresh_cues_after_press(self, device, button):
         key, _, _, _ = self.wave_key(device)
@@ -1654,6 +1658,8 @@ class Prolink(Protocol):
                 # Recall on an empty pad may set a cue. Wait for the player to finish before asking again.
                 entry.pop("cues", None)
                 entry["retry_cues"] = time.time() + 0.5
+            else:                                       # a recall: read the list again, for the cue it recalled
+                entry["recheck_cues"] = time.time() + 0.5
 
     def known_analysis(self, source, slot, rbid):
         """The grid, and the hot cues if they were read (with `cues_at`, the time from which they hold), of a track
@@ -1716,8 +1722,9 @@ class Prolink(Protocol):
                             and now >= self.waves[k].get("retry_title", 0)]
             self.follow_linked(devices)
             with self.wave_lock:
-                cueless = [k for k in self.waves if k in player_tracks and "cues" not in self.waves[k]
-                           and now >= self.waves[k].get("retry_cues", 0)]
+                cueless = [k for k in self.waves if k in player_tracks
+                           and ("cues" not in self.waves[k] and now >= self.waves[k].get("retry_cues", 0)
+                                or now >= self.waves[k].get("recheck_cues", now + 1))]
             if not todo and untitled:
                 key = untitled[0]
                 sender, source = wanted[key]
@@ -2245,7 +2252,9 @@ class Prolink(Protocol):
 
     def guarded_press(self, device, button, guard, api, alive=None):
         """A hot cue press with a `guard`, checked whole right before the button goes down, after the connect's wait:
-        the track and transport from the latest status, the pad from a cue list read then. alive(), if given, must
+        the track and transport from the latest status, the pad from a cue list read then, and the track and
+        transport once more from the status after that read. A track loaded in the moment between that last check
+        and the button can still take the press. alive(), if given, must
         still say yes then too (the recorder's take). A delete is said done only once a fresh cue list shows the pad
         empty. (ok, message)."""
         number = device["number"]
@@ -2254,9 +2263,12 @@ class Prolink(Protocol):
         def check():
             if alive is not None and not alive():
                 return "the recording stopped: hot cue pad %s left as it is" % guard.get("pad")
-            now = next((d for d in self.control_devices() if d["online"] and d["number"] == number), None)
-            seen["device"] = now
-            ok, why = self.guarded(now, button, guard)
+            def latest():
+                return next((d for d in self.control_devices() if d["online"] and d["number"] == number), None)
+            seen["device"] = latest()
+            ok, why = self.guarded(seen["device"], button, guard)
+            if ok:                                      # the read took a while: the track and transport as they are now
+                ok, why = self.guard_holds(latest(), guard)
             return None if ok else why
         code, body = api("command", button, check=check)
         now = seen.get("device") or device

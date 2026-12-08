@@ -45,6 +45,7 @@ from .protocols import transport as player_transport
 from .protocols.monitor import model_title
 from .protocols.transport import BEAT_LOOPS, HOT_CUES, BEAT_JUMPS
 from .protocols.prolink import Prolink
+from .scenario import RECORD_MIX
 
 RUNNING = ("playing", "looping")
 HELD = ("cue playing", "cue scratching")
@@ -88,6 +89,7 @@ class MixRecorder:
         # Its state is "pressed" until a cue list read after the press shows it where the player stood, then "ours",
         # with the cue's own `cue_ms`: only then may the replay play from it
         self.pads = {}
+        self.recalls = []
         self.first_cues = {}        # track: the DJ's hot cue pads when the recording first knew its cues
         self.problems = []          # (t, text): what the recording cannot replay exactly
         self.take = 0               # counts the takes, and Stop: a press of an earlier one is never sent
@@ -106,6 +108,7 @@ class MixRecorder:
             self.take, self.closing = self.take + 1, False
             self.players, self.events, self.made, self.pads = {}, [], {}, {}
             self.first_cues, self.problems, self.swept, self.unsettled = {}, [], 0, []
+            self.recalls = []           # (number, track, details) of pad presses waiting for a cue list read after them
 
     def observe(self, number, name, st, now):
         """A status of player `number`, whose device name is `name` (the monitor's status dict), heard at `now`."""
@@ -176,6 +179,7 @@ class MixRecorder:
         p["last"], p["last_t"] = dict(st), t
         self._know_cues(st)
         self._confirm(number, p, st, t)
+        self._recalled(st)
         self._keep_place(number, p, st, t, presses)
         self._sweep(t)
         window = st.get("beat_window")
@@ -269,6 +273,24 @@ class MixRecorder:
         self.pads.pop((pad["track"], pad["slot"]), None)
         self.made.get(pad["track"], set()).discard(pad["slot"])
 
+    def _recalled(self, st):
+        """The cue a pad press from Deckbench recalled, from the first cue list the bench asked for after it: the DJ may
+        have moved it on the player since an older one. Without one its cue stays unknown, and the take a draft."""
+        track = (st.get("source"), st.get("slot"), st.get("rbid"))
+        waiting = [r for r in self.recalls if r[1] == track]
+        data = self.analysis(*track) if waiting and self.analysis else None
+        if not data or "cues" not in data or data.get("cues_at") is None:
+            return
+        for r in waiting:
+            detail = r[2]
+            if data["cues_at"] - self.began <= detail["recall_at"]:
+                continue                                # asked for before the press
+            self.recalls.remove(r)
+            del detail["recall_at"]
+            cue = next((c for c in data["cues"] if c["slot"] == int(detail["press"].rsplit("-", 1)[1])), None)
+            if cue is not None:
+                detail.update(cue_ms=cue["ms"], cue_loop=cue["loop"])
+
     def _confirm(self, number, p, st, t):
         """A pad the recorder pressed is its own once a cue list the bench asked for after the press has that pad where
         the player stood (CUE_MS on a CDJ-3000, else its beat). One missing or elsewhere is not its own: forgotten,
@@ -287,6 +309,8 @@ class MixRecorder:
             cue = next((c for c in data["cues"] if c["slot"] == pad["slot"]), None)
             if cue is not None and stood_on(data, cue["ms"], pad["place"], pad["ms"]):
                 pad["state"], pad["cue_ms"] = "ours", cue["ms"]
+                if pad.get("play") is not None and pad["play"].get("made") != pad["slot"]:
+                    pad["play"] = None                  # the landing showed the DJ's cue was played instead
                 if pad.get("play") is not None:
                     pad["play"].pop("unconfirmed", None)
                     pad["play"]["made_ms"] = cue["ms"]
@@ -378,6 +402,8 @@ class MixRecorder:
     def _too_soon(self, pad):
         """A PLAY from a pad the recorder set too soon before it: the pad may have been set after PLAY began."""
         play = pad.get("play")
+        if play is not None and play.get("made") != pad["slot"]:
+            return                                      # played from the DJ's cue after all
         if play is not None and pad.get("sent") is not None and pad["sent"] > pad["play_t"] - SET_BEFORE_PLAY:
             play["lost"] = ("PLAY from hot cue %s right as Deckbench set it: wait a moment at the cue before PLAY"
                             % PADS[pad["slot"] - 1])
@@ -475,8 +501,9 @@ class MixRecorder:
                            None)
                 if track not in self.first_cues:
                     detail["unknown_cues"] = True
-                elif cue is not None:                   # the cue it recalls: the replay checks the pad holds it
-                    detail.update(cue_ms=cue["ms"], cue_loop=cue["loop"])
+                elif cue is not None:                   # it recalls a cue: which one, a cue list read after it says
+                    detail["recall_at"] = at
+                    self.recalls.append((number, track, detail))
             elif button.startswith("hot-cue-delete-"):  # the cue it deleted, if a cue list had it: the replay's guard
                 track = (st.get("source"), st.get("slot"), st.get("rbid"))
                 data = self.analysis(*track) if self.analysis else None
@@ -617,6 +644,7 @@ class MixRecorder:
             for n, p in self.players.items():
                 self._learn(p, p["last"])
                 self._confirm(n, p, p["last"], now)
+                self._recalled(p["last"])
                 p["follower"].reset()
                 p["made"] = None
             began, players, events, made = self.began, self.players, list(self.events), self.made
@@ -1022,7 +1050,7 @@ def build(players, events, name, titles=None):
             check["required"] = True            # a tempo not as it was: the replay goes no further
         steps.append(check)
     steps = sorted(setup + steps, key=lambda s: s["at"])
-    scenario = {"name": name, "steps": steps}
+    scenario = {"name": name, "record_mix": RECORD_MIX, "steps": steps}
     if notes:
         scenario["notes"] = notes
     return scenario
@@ -1160,12 +1188,13 @@ def from_capture(packets, name=None):
 
 
 def clearing(scenario, name=None):
-    """The scenario that deletes the hot cues a recording made: its `made_pads`, or in an older one its `made_cue`
-    steps. One that does not say where its cue is cannot be told from a cue set over it later, and is left out, as is
-    one on a model that cannot delete it (`by_hand`)."""
-    made = scenario.get("made_pads")
-    if made is None:
-        made = [step.get("made_cue") for step in scenario.get("steps", ())]
+    """The scenario that deletes the hot cues a recording made: its `made_pads`. One that does not say where its cue
+    is cannot be told from a cue set over it later, and is left out, as is one on a model that cannot delete it
+    (`by_hand`). ValueError for a recording of another version: record the take again."""
+    if scenario.get("record_mix") != RECORD_MIX:
+        raise ValueError("%s was made by another version of Record Mix: record the take again"
+                         % scenario.get("name", "this scenario"))
+    made = scenario.get("made_pads") or []
     pads = [{"player": int(c["player"]), "track": (c["source"], c["slot"], c["rbid"]), "slot": int(c["pad"]),
              "cue_ms": c["ms"]}
             for c in made if isinstance(c, dict) and c.get("ms") is not None and not c.get("by_hand")]
@@ -1195,7 +1224,7 @@ def clear_pads(pads, name):
                           "only_if": {"source": source, "slot": slot, "rbid": rbid},
                           "guard": {"source": source, "slot": slot, "rbid": rbid, "pad": pad, "ms": ms, "loop": False,
                                     "stopped": True}})
-    return {"name": name, "steps": steps}
+    return {"name": name, "record_mix": RECORD_MIX, "steps": steps}
 
 
 def main():

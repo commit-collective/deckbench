@@ -35,6 +35,7 @@ player's track title is read even when every player number from 1 to 4 is taken.
   SYNC off or became the master. A move of that fader during the take cannot be replayed.
 - What a recording cannot replay exactly is shown live, with the player, the time and what to do instead. Such a take
   is kept as a draft, apart from the scenarios, and a replay refuses it.
+- A replay or clear made by another version of Record Mix is not run. Record the take again.
 - `player` steps can press the pads of the three models.
 - A player cued where no hot cue is gets one on an empty pad during the recording, from H down. The replay starts
   from it, and stops with a message if that pad no longer holds that cue. Leave a player's pads and track alone while
@@ -43,8 +44,7 @@ player's track title is read even when every player number from 1 to 4 is taken.
   with the players stopped. A pad is said cleared only when the player's cue list shows it empty.
 - A PLAY from one of the DJ's hot cues is replayed as that hot cue. A CDJ-3000's place is matched to it within 40 ms.
 - `only_if` makes a `player` step depend on the player's state.
-- `guard` makes a hot cue press depend on what that pad holds on the player, read again right before the press. A
-  hot cue delete without a guard is not run.
+- `guard` makes a hot cue press depend on what that pad holds on the player, read again right before the press.
 - `on_beat` makes a step wait for a beat of a deck, a player or the tempo master.
 - An expectation or player action marked `required` ends the scenario if it fails.
 - `phase_to` in an expectation says how far a player's beats are from another's.

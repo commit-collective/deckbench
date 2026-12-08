@@ -169,7 +169,12 @@ draft: its name begins with "Draft:", it says `"draft": true` and lists its `pro
 apart from the scenarios. A replay refuses it with that list. The hot cues Deckbench made during that take stay on the
 players, listed in its `made_pads` and deleted by its `clear` scenario. A take with no problem is saved as a scenario.
 A hot cue pressed from Deckbench before it read that track's hot cues is a problem: the replay could set a cue there
-instead of recalling one. A move the inference waits to explain with a cue list that never comes is said after 10
+instead of recalling one. Deckbench reads the cue list again after such a press, and the cue the replay checks for is
+the one that list has on the pad. Without that list the take is a draft.
+
+A scenario Record Mix made, and its `clear`, say `record_mix`, the version of Record Mix that made them. A replay or
+clear of another version, or of one made before versions, is not run: record the take again. A scenario written by hand
+has no `record_mix` and runs as it is. A move the inference waits to explain with a cue list that never comes is said after 10
 seconds.
 
 A track's title and artist go with its load when the bench has read them (Read track info, or a player's card). When a
@@ -219,11 +224,11 @@ A hot cue press can have a `guard`, `{"source", "slot", "rbid", "pad"}` with `"m
 needs `ms`. Before the step waits for its time or beat, the bench reads that track's hot cues from the player. It sends
 the press only if the player has that track loaded and the pad is empty, or holds a cue at `ms` (within a millisecond)
 of the type `loop` says. With `stopped`, the player must not be playing. All of it is checked again, the pad read anew,
-right before the button goes down. A delete is said done only when a cue list read after it shows the pad empty.
+right before the button goes down, and the track and transport once more after that read. A track loaded in the moment
+between that last check and the button can still take the press, during a recording too. A delete is said done only when a cue list read after it shows the pad empty.
 Otherwise the step fails and the pad is left as it is. A cue list that does not decode in full counts as not read. A
 press with `ms` and no `empty` does not set a cue on an empty pad, as long as nobody edits that player's pads or loads
-a track on it while the step runs. A scenario with a `hot-cue-delete-N` that has no guard, or with a recorded press of
-a pad Deckbench made (`made_cue`) that has none, is not run: record the take again.
+a track on it while the step runs.
 
 Any step can be done on a beat. `on_beat` names whose beat: `{"deck": 2}` (a bench deck), `{"player": 3}` (a real player)
 or `{"master": true}` (the tempo master, a deck or a player), with `"beat": 1` to 4 for a place in the bar. When the

@@ -10,7 +10,7 @@ from deckbench.mixrecord import MixRecorder, build, clearing, cue_landing, from_
 from deckbench.mixinfer import place_of
 from deckbench.protocols import transport
 from deckbench.protocols.prolink import Ports, Prolink
-from deckbench.scenario import Scenario, ScenarioError
+from deckbench.scenario import RECORD_MIX, Scenario, ScenarioError
 
 PITCH_NORMAL = 0x100000
 STATES = {"no track": 0, "loading": 2, "playing": 3, "looping": 4, "paused": 5, "cued": 6, "cue playing": 7,
@@ -240,7 +240,7 @@ class Recording(unittest.TestCase):
     def test_the_bench_decks_and_nothing_heard_are_left_out(self):
         s = Session()
         scenario = s.recorder.stop("empty")
-        self.assertEqual(scenario, {"name": "empty", "steps": []})
+        self.assertEqual(scenario, {"name": "empty", "record_mix": RECORD_MIX, "steps": []})
         self.assertFalse(s.recorder.recording)
         s.recorder.observe(1, "CDJ", {"state": "cued"}, 101.0)       # not recording: nothing kept
         self.assertEqual(s.recorder.snapshot()["players"], [])
@@ -728,16 +728,21 @@ class Guards(unittest.TestCase):
             return 202, {"sent": True}
         return api
 
-    def test_a_take_recorded_before_guards_is_not_run(self):
-        for old in ({"at": 1, "do": "player", "player": 2, "press": "hot-cue-8", "made_cue": True},
-                    {"at": 1, "do": "player", "player": 2, "press": "hot-cue-delete-8"}):
-            with self.subTest(press=old["press"]):
-                world, asked = World(), []
-                world.protocol_action = lambda name, params: asked.append(name) or (True, "sent")
-                results = Scenario({"steps": [{"at": 0, "do": "log", "text": "first"}, old]}).run(world)
-                self.assertEqual(asked, [])                     # nothing at all is sent
-                self.assertEqual([ok for _, ok, _ in results], [False])
-                self.assertIn("Record the take again", results[0][2])
+    def test_a_take_of_another_record_mix_version_is_not_run(self):
+        recall = {"at": 1, "do": "player", "player": 2, "press": "hot-cue-2", "inferred": True}     # no guard at all
+        old = [{"name": "take", "steps": [recall]}, {"name": "take", "record_mix": RECORD_MIX - 1, "steps": [recall]},
+               {"name": "Clear the hot cues of take", "steps": [
+                   {"at": 0, "do": "player", "player": 2, "press": "hot-cue-delete-8"}]},
+               {"name": "take", "made_pads": [], "steps": []}]
+        for data in old:
+            with self.subTest(data=data):
+                with self.assertRaises(ScenarioError) as said:
+                    Scenario(data)
+                self.assertIn("Record the take again", str(said.exception))
+        with self.assertRaises(ValueError):
+            clearing({"name": "take", "made_pads": []})
+        Scenario({"name": "take", "record_mix": RECORD_MIX, "steps": [recall]})
+        Scenario({"name": "mine", "steps": [{"at": 0, "do": "player", "player": 2, "press": "hot-cue-2"}]})
 
     def test_a_delete_pressed_by_hand_is_replayed_with_its_cue(self):
         track = {"source": 2, "slot": 3, "rbid": 77}
@@ -746,7 +751,6 @@ class Guards(unittest.TestCase):
             events = [(1.0, 2, "button", dict({"track": track, "press": "hot-cue-delete-1"}, **detail))]
             step = next(x for x in build(players, events, "t")["steps"] if x.get("press") == "hot-cue-delete-1")
             self.assertEqual(step["guard"].get("ms"), ms)       # with no `ms` the bench never sends it
-            self.assertIsNone(Scenario.unguarded(step))
 
     def test_a_refused_press_connects_and_disconnects_only(self):
         from deckbench.protocols import transport
@@ -767,6 +771,20 @@ class Guards(unittest.TestCase):
         got, message = net.guarded_press(self.device, "hot-cue-8", self.guard, self.api(sent))
         self.assertFalse(got)
         self.assertIn("does not hold", message)
+        self.assertEqual(len(sent), 2)                          # the connect and the disconnect, no button
+
+    def test_a_track_loaded_while_the_pad_is_read_stops_the_press(self):
+        net, sent, devices = self.net([]), [], [self.device]
+        net.control_devices = lambda: list(devices)
+        loaded = {"number": 2, "online": True, "status": dict(self.device["status"], rbid=100)}
+
+        def read_pad(device, pad):                              # the DJ loads another track during the read
+            devices[:] = [loaded]
+            return []
+        net.read_pad = read_pad
+        empty = {k: v for k, v in self.guard.items() if k not in ("ms", "loop")}
+        got, message = net.guarded_press(self.device, "hot-cue-8", dict(empty, empty=True), self.api(sent))
+        self.assertFalse(got)
         self.assertEqual(len(sent), 2)                          # the connect and the disconnect, no button
 
     def test_a_guard_holds_only_for_its_own_pad_and_cue_type(self):
@@ -874,6 +892,29 @@ class Guards(unittest.TestCase):
         s.recorder.command(device, "hot-cue-3", s.now)
         s.wait(1, one)
         Recording.assertDraft(self, s.recorder.stop(), "pressed hot cue C before Deckbench had read")
+
+    def test_a_hot_cue_pressed_by_hand_takes_its_cue_from_a_list_read_after(self):
+        for fresh in (True, False):
+            with self.subTest(fresh=fresh):
+                s = Session()
+                one = Player(2)
+                one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+                lists = {"cues": [{"slot": 2, "ms": 15000, "loop": False}], "cues_at": s.now}     # B at beat 32
+                s.recorder.analysis = lambda *track: dict(lists, grid=GRID)
+                s.hear(one)
+                s.wait(1, one)
+                device = {"number": 2, "name": "CDJ-2000NXS2", "status": dict(s.recorder.players[2]["last"])}
+                s.recorder.command(device, "hot-cue-2", s.now)       # the DJ moved B to beat 96 on the player
+                if fresh:
+                    s.now += 0.5
+                    lists.update(cues=[{"slot": 2, "ms": 45000, "loop": False}], cues_at=s.now)
+                s.wait(1, one)
+                scenario = s.recorder.stop()
+                if fresh:
+                    press = next(x for x in scenario["steps"] if x.get("press") == "hot-cue-2")
+                    self.assertEqual(press["guard"]["ms"], 45000)
+                else:
+                    Recording.assertDraft(self, scenario, "did not know its cue")
 
     def test_a_hot_cue_pressed_by_hand_is_replayed_with_its_cue_and_type(self):
         s = Session()

@@ -152,6 +152,9 @@ class Follower:
         cue = self.cue_at(lo, hi, loop_only=loop is not None)
         if cue is None:
             return
+        if detail.get("made") is not None and cue["press"] != "hot-cue-%d" % detail["made"]:
+            for key in ("made", "made_ms", "unconfirmed"):      # another pad's cue: neither ours nor its guard
+                detail.pop(key, None)
         detail.update(press=cue["press"], cue_beat=cue["beat"], cue_ms=cue["ms"], cue_loop=cue["loop"])
         if loop is not None:
             detail["cue_loop"] = True

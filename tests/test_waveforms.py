@@ -249,6 +249,19 @@ class Cache(unittest.TestCase):
         code, body = self.net.waveform_asset(self.ip)
         self.assertEqual((code, body["rate"], body["grid"]), (200, 150, [[100, 1, 12000]]))
 
+    def test_a_recall_has_its_cue_list_read_again(self):
+        self.world.decks[3].enabled = True
+        self.net.auto_info = True
+        cues = [{"slot": 2, "ms": 750.0, "loop": False}]
+        self.rounds(3, self.data(), cues)
+        self.net.refresh_cues_after_press(self.device(), "hot-cue-2")
+        self.assertEqual(self.device()["waveform"]["cues"], cues)       # kept while it is read again
+        moved = [{"slot": 2, "ms": 2250.0, "loop": False}]
+        for entry in self.net.waves.values():                          # its half second has passed
+            entry["recheck_cues"] = 0
+        self.rounds(1, self.data(), moved)
+        self.assertEqual(self.device()["waveform"]["cues"], moved)
+
     def test_a_new_track_is_read_and_a_failure_is_not_retried_at_once(self):
         self.world.decks[3].enabled = True
         self.net.auto_info = True
