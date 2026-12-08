@@ -26,6 +26,7 @@ NUDGE = 0.6             # a move under this many beats is a jog nudge, not a pre
 BEFORE = 0.3            # seconds a press is put before the loop's end that it must precede
 HEARD = 16              # beats of a loop kept, to tell a short one
 CUE_NEAR = 0.3          # beats a landing can be from its hot cue
+CUE_MS = 40             # milliseconds a place can be from its hot cue, where a CDJ-3000 says it exactly
 
 
 def grid_beat(grid, ms):
@@ -37,6 +38,28 @@ def grid_beat(grid, ms):
     return i + (ms - grid[i][0]) * grid[i][2] / 100.0 / 60000.0
 
 
+def hot_cue_at(analysis, buttons, lo, hi=None, ms=None, loop_only=False, skip=()):
+    """The hot cue of a track (`analysis`, {"grid", "cues"}) that a place is on: {"press", "beat", "loop"}, or None.
+    The place is an interval of beats [lo, hi], or a time in the track (`ms`), as a CDJ-3000 says it. The pads in
+    `skip` are left out."""
+    data, found = analysis or {}, []
+    for cue in data.get("cues") or []:
+        if not cue["slot"] or cue["slot"] in skip or (loop_only and not cue["loop"]):
+            continue
+        beat, press = grid_beat(data.get("grid"), cue["ms"]), "hot-cue-%d" % cue["slot"]
+        if press not in buttons:
+            continue
+        if ms is not None:
+            off = abs(ms - cue["ms"]) if abs(ms - cue["ms"]) <= CUE_MS else None
+        elif beat is not None and lo - CUE_NEAR <= beat <= (lo if hi is None else hi) + CUE_NEAR:
+            off = max(lo - beat, beat - (lo if hi is None else hi), 0.0)
+        else:
+            off = None
+        if off is not None:
+            found.append((off, cue["slot"], {"press": press, "beat": beat, "loop": cue["loop"]}))
+    return min(found, key=lambda c: c[:2])[2] if found else None
+
+
 def place_of(st):
     """Where a stopped player is, in whole beats of its track counted from 0, as a status says it: at its cue, the beat
     it stands on. None if it does not count beats."""
@@ -44,18 +67,6 @@ def place_of(st):
         return int(st["stands"])
     beat = st.get("track_beat")
     return max(0, beat - 1) if beat is not None else None
-
-
-def seek_presses(distance, buttons):
-    """The beat jumps that move a player `distance` beats, the longest first: [name...], or None if it has none."""
-    sizes = [s for s in reversed(JUMPS) if jump_name(s) in buttons]
-    if not sizes:
-        return None
-    presses, left = [], abs(distance)
-    for size in sizes:
-        presses += [jump_name(size, distance > 0)] * (left // size)
-        left %= size
-    return presses
 
 
 def jump_name(size, forward=True):
@@ -295,14 +306,7 @@ class Follower:
 
     def cue_at(self, lo, hi, loop_only=False):
         """The hot cue that a landing between two places is on: {"press", "beat", "loop"}, or None."""
-        data, near = self.analysis or {}, []
-        for cue in data.get("cues") or []:
-            if not cue["slot"] or (loop_only and not cue["loop"]):
-                continue
-            beat, press = grid_beat(data.get("grid"), cue["ms"]), "hot-cue-%d" % cue["slot"]
-            if beat is not None and lo - CUE_NEAR <= beat <= hi + CUE_NEAR and press in self.buttons:
-                near.append((max(lo - beat, beat - hi, 0.0), cue["slot"], {"press": press, "beat": beat, "loop": cue["loop"]}))
-        return min(near, key=lambda c: c[:2])[2] if near else None
+        return hot_cue_at(self.analysis, self.buttons, lo, hi, loop_only=loop_only)
 
     def beat_of(self, place):
         """{"beat": its place in the bar} for a press within about a tenth of a beat of a beat, else {}."""

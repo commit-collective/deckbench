@@ -270,12 +270,17 @@ class Monitor:
         """Updates the device from a packet, and says in a line what it is."""
         n = len(data)
         if kind == "position" and n >= 0x3C:
+            # a CDJ-3000's absolute position: length (s) at 0x24, place (ms) at 0x28, pitch (percent x 100) at 0x2C,
+            # eight zero bytes, then the tempo (BPM x 10) at 0x38, as Deep Symmetry's packet analysis lays it out
             length, position, pitch = struct.unpack_from(">IIi", data, 0x24)
             raw_bpm = struct.unpack_from(">I", data, 0x38)[0]
             d["name"] = text(data, 0x0B, 0x1F) or d["name"]
             d["number"], d["kind"] = data[0x21], "player"
             d["precise"] = {"seen": now, "position_ms": position, "length_s": length,
                             "pitch": pitch / 100.0, "bpm": None if raw_bpm == 0xFFFFFFFF else raw_bpm / 10.0}
+            mix = self.mix
+            if mix is not None and not d["ours"] and not d.get("unit"):
+                mix.position(d["number"], position, pitch / 100.0, now)
             return "%s #%d: position %.3f s" % (d["name"], d["number"], position / 1000.0)
         if kind == "mixer status" and n >= 0x38:
             flags = data[0x27]

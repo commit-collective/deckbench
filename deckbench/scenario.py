@@ -56,11 +56,6 @@ An `expect_player` that holds can then measure how far that player's beats are f
 {"player": n} or {"master": true}. Its message says it in milliseconds, after the player's next beat (2.5 s at most).
 A recorded mix puts it after each PLAY done on a beat, to see how close the replay came.
 
-A `player` step with `seek` (a beat of the track, counted from 0) brings a stopped player there with beat jumps,
-while the scenario goes on. The player's next transport action requires a successful seek by then.
-An action at the same time as the seek can wait up to 20 seconds if it has no beat deadline.
-An untimed press guarded by the seek target (`only_if` with its `place`), as PLAY or CUE, can also wait. The rest of the timeline moves by that wait.
-
 A `player` step can have `only_if`, a match against that player (as in `expect_player`): when it does not hold, the step
 is not done and fails, and the scenario goes on.
 
@@ -78,7 +73,6 @@ skipped, not failed.
 import json
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from .core import number
 from .matching import explain, matches
@@ -148,10 +142,8 @@ class Scenario:
             raise ScenarioError("step %r: phase_to is {\"player\": n} or {\"master\": true}, on an expect_player" % (step,))
         if step.get("required") and do != "player" and not do.startswith("expect"):
             raise ScenarioError("step %r: only an expectation or player action can be required" % (step,))
-        if do == "player" and sum(k in step for k in ("press", "load", "seek")) != 1:
-            raise ScenarioError("step %r: player needs press, load or seek" % (step,))
-        if "seek" in step and (isinstance(step["seek"], bool) or not isinstance(step["seek"], int) or step["seek"] < 0):
-            raise ScenarioError("step %r: seek is a beat of the track, counted from 0" % (step,))
+        if do == "player" and ("press" in step) == ("load" in step):
+            raise ScenarioError("step %r: player needs press or load" % (step,))
 
     def run(self, world, clock=time.time, sleep=time.sleep, log=None, on_step=None, cancel=None):
         """Runs the steps against the World, at their times (`clock` and `sleep` can be replaced to test). The results.
@@ -172,70 +164,27 @@ class Scenario:
             if log:
                 log("%6.2f s  %s: %s%s" % (clock() - begin, step["do"], message or "ok", "" if ok else "  FAILED"))
 
-        seeks = {}
-        stop_seeks = threading.Event()
-        pool = ThreadPoolExecutor()
-        try:
-            for step in self.steps:
-                while True:
-                    wait = begin + float(step.get("at", 0)) - clock()
-                    if cancel and cancel():
-                        return results
-                    if wait <= 0:
-                        break
-                    sleep(min(wait, 0.2))
-                began_step = time.time()
-                timed = self.wait_beat(world, step, cancel)
-                if timed is False:
+        for step in self.steps:
+            while True:
+                wait = begin + float(step.get("at", 0)) - clock()
+                if cancel and cancel():
                     return results
-                if step["do"] == "player" and step.get("press") not in ("master", "sync-on", "sync-off"):
-                    player = int(step["player"])
-                    if player in seeks:
-                        seek, future, stop = seeks.pop(player)
-                        same_time = float(seek.get("at", 0)) == float(step.get("at", 0))
-                        guarded = (seek.get("required") and "press" in step
-                                   and step.get("only_if", {}).get("place") == seek["seek"])
-                        if future.done() or ((same_time or guarded) and "on_beat" not in step):
-                            waiting = clock()
-                            ok, message = future.result()
-                            if guarded and ok:
-                                delay = max(0, clock() - waiting)
-                                begin += delay
-                                if delay >= 0.01:
-                                    message += " (%s delayed %.2f s)" % ({"play-pause": "PLAY"}.get(step["press"], step["press"].upper()), delay)
-                        else:
-                            stop.set()
-                            ok, message = False, "player %d did not reach beat %d before its next action" % (player, seek["seek"])
-                        report(seek, ok, message)
-                        if not ok:
-                            if seek.get("required"):
-                                return results
-                            report(step, False, "skipped after a failed seek")
-                            if step.get("required"):
-                                return results
-                            continue
-                    if "seek" in step:
-                        stop = threading.Event()
-                        future = pool.submit(self.do, world, step, first_event,
-                                             lambda stop=stop: stop.is_set() or stop_seeks.is_set() or (cancel and cancel()))
-                        seeks[player] = (step, future, stop)
-                        continue
-                ok, message = self.do(world, step, first_event)
-                if timed:
-                    message = ("%s. %s" % (timed, message)) if message else timed
-                if ok and step.get("phase_to"):
-                    message += ". " + self.measure_phase(world, step, began_step, cancel)
-                report(step, ok, message)
-                if not ok and step.get("required"):
-                    return results
-            for step, future, _ in seeks.values():
-                report(step, *future.result())
-                if not results[-1][1] and step.get("required"):
+                if wait <= 0:
                     break
-            return results
-        finally:
-            stop_seeks.set()
-            pool.shutdown()
+                sleep(min(wait, 0.2))
+            began_step = time.time()
+            timed = self.wait_beat(world, step, cancel)
+            if timed is False:
+                return results
+            ok, message = self.do(world, step, first_event)
+            if timed:
+                message = ("%s. %s" % (timed, message)) if message else timed
+            if ok and step.get("phase_to"):
+                message += ". " + self.measure_phase(world, step, began_step, cancel)
+            report(step, ok, message)
+            if not ok and step.get("required"):
+                break
+        return results
 
     @staticmethod
     def measure_phase(world, step, since, cancel=None):
@@ -316,7 +265,7 @@ class Scenario:
         return "%s%s%s" % (step["do"], " deck %s" % step["deck"] if "deck" in step else "", " (%s)" % extra if extra else "")
 
     @staticmethod
-    def do(world, step, first_event=0, cancel=None):
+    def do(world, step, first_event=0):
         do = step["do"]
         if "when" in step and not matches(world.unit_state(), step["when"]):
             return True, "(not done: %s)" % (explain(world.unit_state(), step["when"]) or "the condition does not hold")
@@ -365,7 +314,7 @@ class Scenario:
                 state = world.player_state(int(step["player"]))
                 if not matches(state, step["only_if"]):
                     return False, "not done: %s" % (explain(state, step["only_if"]) or "the player is not as it was")
-            return world.protocol_action("player", dict(step, _cancel=cancel) if cancel else step)
+            return world.protocol_action("player", step)
         elif do == "expect_player":
             return Scenario.wait_for(lambda: world.player_state(int(step["player"])), step["match"],
                                      float(step.get("within", 5)), float(step.get("for", 0)))

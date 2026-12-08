@@ -46,7 +46,7 @@ from the start), `do`, and what the action needs. `deck` is the player number.
 | `unit` (`press` or `send`) | press a control of the device under test through an adapter, or send it a raw line |
 | `mixer` (`on`, `master`, `channel` with `fader`, `fader_start` or `command`) | the simulated mixer: switch it on, put its master level up or down, move a channel's fader (0 to 100), turn its fader start on, or tell its player to `start` or `stop` (see [mixer.md](mixer.md)) |
 
-| `player` (`player`, then `press`, `load` or `seek`) | a real player on the network, by its number, with Player control on in Settings: `press` one of its buttons (`play-pause`, `cue`, `sync-on`, `sync-off`, `master`, or `start` and `stop` for fader start), `cue` with `hold` (seconds) to keep CUE down that long, `load` a track by its rekordbox id from `source` (the player whose media has it, the player itself by default) and `slot` (`usb` by default, or `sd`), or `seek` to a beat of the track, counted from 0 |
+| `player` (`player`, then `press` or `load`) | a real player on the network, by its number, with Player control on in Settings: `press` one of its buttons (`play-pause`, `cue`, `sync-on`, `sync-off`, `master`, or `start` and `stop` for fader start), `cue` with `hold` (seconds) to keep CUE down that long, `load` a track by its rekordbox id from `source` (the player whose media has it, the player itself by default) and `slot` (`usb` by default, or `sd`) |
 | `expect_player` (`player`, `match`, `within`, `for`) | what that player says of itself: `play`, `sync`, `master`, `on_air`, `state`, `loop`, `bpm`, `pitch`, `bar`, `rbid`, `online`... (`within` is 5 by default) |
 
 `load` can also take `source` (the player whose database the track is in) and `slot`.
@@ -111,20 +111,24 @@ What is pressed on one of these players itself is worked out from what its statu
 
 - A hot cue is a landing on one that the bench read with the track, even one a whole number of beats away, as a cue
   pressed again after 16 beats is. Deckbench can match an earlier landing when it reads the list later in the
-  recording. Replay checks the reported landing.
+  recording. Replay checks the reported landing. A CDJ-3000 says its place to the millisecond, and a landing within
+  40 ms of a hot cue is that cue.
+- A PLAY from a player paused or cued on one of the DJ's hot cues is replayed as a press of that hot cue.
 - Any other move of a whole number of beats that the model has a jump for is a beat jump.
 - A loop of 2 to 32 beats is known once it has gone round, and is made again with the beat loop of that length where it
   starts. A CDJ-3000 says its loop's length, short ones too. Half, double and RELOOP/EXIT follow, and PLAY resumes
   a paused loop. A loop that was left before it went round was not heard, and is left out.
 
 What cannot be told stays a timed `log` step and a note: a loop of a beat or less on the older players, a search, a jump
-to a place that is no hot cue, scratching. Pitch moves and ejects are noted too. Before the first PLAY on a
-track and after movement while stopped, a `seek` step starts up to eight seconds before PLAY. It reads where
-the deck is and sends paused beat jumps if it needs to move. It confirms the whole beat before replay presses
-PLAY. A CUE pressed there before PLAY comes after the seek, so the cue is set where the DJ set it. A PLAY or
-such a CUE without a beat deadline waits for the seek if it needs more time, and the remaining steps move by that
-wait. If the seek cannot reach the target, replay stops and reports why.
-Mixer faders and EQ are done by hand.
+to a place that is no hot cue, scratching. Pitch moves and ejects are noted too. Mixer faders and EQ are done by hand.
+
+A player paused or cued somewhere that no hot cue keeps, with Player control on, gets one: after it stands still for
+a moment, Deckbench presses an empty hot cue pad there, from H down, never one the DJ uses. The pad is pressed on the
+player during the recording, so the deck stores that exact place. The replay loads the track with it and presses that
+hot cue at the moment of PLAY. A hot cue made for a place the player left without playing is deleted at once. One
+that was played from is deleted by the replay just after, on the three models with pads. On another model it is
+listed before the replay, for the owner to clear. A start from such a place on a model without pads, or with Player
+control off, is listed too, to be started by hand.
 
 A track's title and artist go with its load when the bench has read them (Read track info, or a player's card). When a
 mixer on the link reports which channels are on air, each change is noted too, "player 2 on air", for bringing its

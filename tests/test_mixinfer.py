@@ -10,6 +10,7 @@ from test_mixrecord import Player, Session
 
 from deckbench import waveforms
 from deckbench.core import World
+from deckbench.mixinfer import hot_cue_at
 from deckbench.protocols.prolink import Prolink
 from deckbench.scenario import Scenario, ScenarioError
 
@@ -226,6 +227,15 @@ class HotCues(unittest.TestCase):
                 self.assertEqual(d.notes, [])
 
 
+    def test_a_place_said_in_milliseconds_is_matched_within_40(self):
+        data = {"grid": GRID, "cues": [{"slot": 1, "ms": round(ms(32)), "loop": False}]}
+        buttons = ["hot-cue-1"]
+        self.assertEqual(hot_cue_at(data, buttons, None, ms=round(ms(32)) + 35)["press"], "hot-cue-1")
+        self.assertIsNone(hot_cue_at(data, buttons, None, ms=round(ms(32)) + 45))
+        self.assertIsNone(hot_cue_at(data, buttons, None, ms=round(ms(32)), skip={1}))
+        self.assertEqual(hot_cue_at(data, buttons, 32)["press"], "hot-cue-1")
+
+
 class Loops(unittest.TestCase):
     def test_a_beat_loop_and_its_end(self):
         for size in (2, 4, 8, 16, 32):
@@ -306,7 +316,6 @@ class Loops(unittest.TestCase):
         d.run(1)
         self.assertEqual(d.stop(), ["beat-loop-2", "reloop-exit"])
         self.assertEqual(sum(step.get("press") == "play-pause" for step in d.scenario["steps"]), 3)
-        self.assertEqual(sum("seek" in step for step in d.scenario["steps"]), 1)
 
     def test_a_short_loop_is_never_taken_for_another(self):
         for size in (0.25, 0.5, 1):
@@ -436,65 +445,6 @@ class CueLists(unittest.TestCase):
         self.assertEqual(asked, [waveforms.CUES_EXT, waveforms.CUES])
         self.assertEqual(net.known_analysis(2, 3, 77)["cues"], [{"slot": 2, "ms": 1000.0, "loop": False}])
         self.assertIsNone(net.known_analysis(2, 3, 78))
-
-
-class Seek(unittest.TestCase):
-    def player(self, moves=True, at=0):
-        net = Prolink(World())
-        state = {"play": False, "state": "paused", "track_beat": at + 1, "online": True,
-                 "source": 2, "slot": 3, "rbid": 77}
-        sent = []
-        net.player_state = lambda number: dict(state, buttons=list(Prolink.extra_buttons({"name": "CDJ-2000NXS2"})))
-
-        def api(kind, value, extra=None):
-            sent.append(value)
-            if moves:
-                size = int(value.rsplit("-", 1)[1]) if value[-1].isdigit() else 1
-                state["track_beat"] = max(1, state["track_beat"]) + (size if "forward" in value else -size)
-            return 202, {}
-        return net, api, sent
-
-    def test_beat_jumps_take_it_there(self):
-        net, api, sent = self.player(at=3)
-        net.seek_player(2, 40, api)
-        self.assertEqual(sent, ["beat-jump-forward-16", "beat-jump-forward-16", "beat-jump-forward-4", "beat-jump-forward"])
-        event = net.world.events.items[-1]
-        self.assertTrue(event["ok"], event)
-        net, api, sent = self.player(at=40)
-        net.seek_player(2, 7, api)
-        self.assertEqual(sent, ["beat-jump-back-16", "beat-jump-back-16", "beat-jump-back"])
-
-    def test_a_player_that_does_not_move_is_said(self):
-        net, api, sent = self.player(moves=False, at=0)
-        net.SEEK_MOVE = 0.2
-        net.seek_player(2, 32, api)
-        self.assertEqual(sent, ["beat-jump-forward-16"])
-        event = net.world.events.items[-1]
-        self.assertFalse(event["ok"])
-        self.assertIn("may not take beat jumps while stopped", event["text"])
-
-    def test_seek_can_start_before_the_first_beat(self):
-        net, api, sent = self.player(at=-1)
-        self.assertTrue(net.seek_player(2, 0, api)[0])
-        self.assertEqual(sent, [])
-        self.assertTrue(net.seek_player(2, 24, api)[0])
-        self.assertEqual(sent, ["beat-jump-forward-16", "beat-jump-forward-8"])
-
-    def test_seek_stops_when_the_track_changes(self):
-        net, api, sent = self.player()
-        read = net.player_state
-        net.player_state = lambda number: dict(read(number), rbid=88 if sent else 77)
-        ok, message = net.seek_player(2, 24, api)
-        self.assertFalse(ok)
-        self.assertIn("track changed", message)
-        self.assertEqual(sent, ["beat-jump-forward-16"])
-
-    def test_the_presses_for_a_distance(self):
-        from deckbench.mixinfer import seek_presses
-        three = list(Prolink.extra_buttons({"name": "CDJ-3000"}))
-        self.assertEqual(seek_presses(100, three), ["beat-jump-forward-64", "beat-jump-forward-32", "beat-jump-forward-4"])
-        self.assertEqual(seek_presses(0, three), [])
-        self.assertIsNone(seek_presses(5, []))
 
 
 if __name__ == "__main__":

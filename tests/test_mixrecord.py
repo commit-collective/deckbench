@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Recording a mix of real players as a scenario that plays it again on them."""
-import threading
 import unittest
 from unittest.mock import patch
 
@@ -87,8 +86,26 @@ class Session:
             self.hear(*players)
 
 
+GRID = [[round(i * 60000 / 128), i % 4 + 1, 12800] for i in range(600)]
+
+
+def pads(s, player, cues=()):
+    """Player control on: the recorder knows the track's hot cues and presses pads, which the player keeps."""
+    cues, presses = [dict(c) for c in cues], []
+
+    def press(number, button):
+        presses.append(button)
+        slot = int(button.rsplit("-", 1)[1])
+        cues[:] = [c for c in cues if c["slot"] != slot]
+        if "delete" not in button:
+            cues.append({"slot": slot, "ms": round((player.beat - 1) * 60000 / 128), "loop": False})
+    s.recorder.analysis = lambda *track: {"grid": GRID, "cues": list(cues)}
+    s.recorder.press = press
+    return presses
+
+
 def actions(scenario):
-    return [(s["at"], s["player"], s.get("press") or ("seek %s" % s["seek"] if "seek" in s else "load %s" % s.get("load")))
+    return [(s["at"], s["player"], s.get("press") or "load %s" % s.get("load"))
             for s in scenario["steps"] if s["do"] == "player"]
 
 
@@ -116,11 +133,9 @@ class Recording(unittest.TestCase):
         Scenario(scenario)                                           # a scenario the bench takes
         self.assertEqual(actions(scenario), [
             (0.5, 1, "load 2476"),
-            (5.2, 1, "seek 0"),
             (11.0, 1, "master"),
             (13.2, 1, "play-pause"),
             (17.2, 2, "load 205"),
-            (17.5, 2, "seek 0"),
             (20.2, 2, "sync-on"),
             (20.26, 2, "play-pause"),                               # half a bar early, to wait for its beat
             (23.2, 2, "master"),
@@ -193,9 +208,7 @@ class Recording(unittest.TestCase):
         self.assertTrue(any(x.get("press") == "sync-on" and x["player"] == 1 for x in scenario["steps"]))
         self.assertTrue(any(x["do"] == "player" and x.get("load") == 8 and x["slot"] == "sd" for x in scenario["steps"]))
         notes = " / ".join(scenario["notes"])
-        seek = next(x for x in scenario["steps"] if "seek" in x)
-        self.assertEqual((seek["player"], seek["seek"]), (1, 39))           # where it was, before it plays again
-        self.assertLess(seek["at"], next(x for x in scenario["steps"] if x.get("press") == "play-pause")["at"])
+        self.assertIn("player 1 was playing when the recording began", notes)
         self.assertIn("player 2: set its pitch to +3.00 %", notes)
 
     def test_the_bench_decks_and_nothing_heard_are_left_out(self):
@@ -206,39 +219,99 @@ class Recording(unittest.TestCase):
         s.recorder.observe(1, "CDJ", {"state": "cued"}, 101.0)       # not recording: nothing kept
         self.assertEqual(s.recorder.snapshot()["players"], [])
 
-    def test_a_player_started_where_it_was_moved_to(self):
+    def moved_then_played(self, name=b"CDJ-2000NXS2", cues=None, then=None):
+        """Loaded, searched to beat 65 while paused, then played: the scenario and the pads the recorder pressed."""
         s = Session()
-        one = Player(2)
+        one = Player(2, name)
+        presses = pads(s, one, cues) if cues is not None else None
         one.track, one.state, one.beat = (2, 3, 99), "cued", 1
         s.hear(one)
         s.wait(2, one)
         one.state, one.beat = "paused", 65                          # searched there while stopped
         s.wait(2, one)
+        if then:
+            then(s, one)
         one.state = "playing"
         s.wait(1, one)
         scenario = s.recorder.stop()
         Scenario(scenario)
-        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "seek 64", "play-pause"])
+        return scenario, presses
+
+    def test_a_player_started_where_it_was_moved_to(self):
+        scenario, presses = self.moved_then_played(cues=[])
+        self.assertEqual(presses, ["hot-cue-8"])                    # the last pad keeps that place
+        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-8", "hot-cue-delete-8"])
+        start = next(x for x in scenario["steps"] if x.get("press") == "hot-cue-8")
+        self.assertTrue(start["made_cue"])
+        self.assertEqual(start["only_if"]["play"], False)
+        delete = next(x for x in scenario["steps"] if x.get("press") == "hot-cue-delete-8")
+        self.assertGreater(delete["at"], start["at"])
         self.assertNotIn("notes", scenario)
 
-    def test_a_cue_set_where_it_was_moved_to_comes_after_the_seek(self):
-        s = Session()
-        one = Player(2)
-        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
-        s.hear(one)
-        s.wait(2, one)
-        one.state, one.beat = "paused", 65                          # searched there while stopped
-        s.wait(2, one)
-        one.state = "cued"                                           # CUE sets the cue there
-        s.wait(2, one)
-        one.state = "playing"
-        s.wait(1, one)
-        scenario = s.recorder.stop()
-        Scenario(scenario)
-        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "seek 64", "cue", "play-pause"])
-        cue = next(x for x in scenario["steps"] if x.get("press") == "cue")
-        self.assertEqual(cue["only_if"]["place"], 64)
-        self.assertTrue(cue["required"])
+    def test_a_made_hot_cue_takes_the_highest_empty_pad(self):
+        far = round(300 * 60000 / 128)
+        scenario, presses = self.moved_then_played(cues=[{"slot": 8, "ms": far, "loop": False},
+                                                         {"slot": 7, "ms": far + 500, "loop": True}])
+        self.assertEqual(presses, ["hot-cue-6"])                    # never over one of the DJ's
+        self.assertIn("hot-cue-6", [x for _, _, x in actions(scenario)])
+
+    def test_a_player_moved_on_has_its_made_hot_cue_deleted(self):
+        def again(s, one):
+            one.beat = 97
+            s.wait(2, one)
+        scenario, presses = self.moved_then_played(cues=[], then=again)
+        self.assertEqual(presses, ["hot-cue-8", "hot-cue-delete-8", "hot-cue-8"])
+        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-8", "hot-cue-delete-8"])
+
+    def test_a_player_paused_on_a_hot_cue_of_the_djs_starts_with_it(self):
+        here = round(64 * 60000 / 128)
+        scenario, presses = self.moved_then_played(cues=[{"slot": 3, "ms": here, "loop": False}])
+        self.assertEqual(presses, [])                               # it is kept already
+        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-3"])
+        self.assertNotIn("made_cue", next(x for x in scenario["steps"] if x.get("press") == "hot-cue-3"))
+
+    def test_a_player_with_no_pads_or_no_control_is_started_by_hand(self):
+        for name, cues in ((b"CDJ-2000", []), (b"CDJ-2000NXS2", None)):
+            with self.subTest(name=name, control=cues is not None):
+                scenario, presses = self.moved_then_played(name, cues)
+                self.assertFalse(presses)
+                self.assertEqual(len(actions(scenario)), 2)            # the load and PLAY, or START on fader start
+                play = next(x for x in scenario["steps"] if x.get("press") in ("play-pause", "start"))
+                self.assertIn("start it from beat 65 by hand", play["by_hand"])
+
+    def test_a_cdj3000_on_a_hot_cue_of_the_djs_is_matched_to_the_millisecond(self):
+        here = round(64 * 60000 / 128) + 200                        # 0.43 beat on from beat 65: too far to say by beats
+        for said, made in ((here + 20, []), (None, ["hot-cue-8"])):
+            with self.subTest(said=said):
+                s = Session()
+                one = Player(2, b"CDJ-3000")
+                presses = pads(s, one, [{"slot": 2, "ms": here, "loop": False}])
+                one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+                s.hear(one)
+                s.wait(1, one)
+                one.state, one.beat = "paused", 65
+                for _ in range(10):
+                    s.now = round(s.now + 0.2, 3)
+                    if said is not None:
+                        s.recorder.position(2, said, 0.0, s.now - 0.03)
+                        s.recorder.position(2, said, 0.0, s.now)
+                    s.hear(one)
+                one.state = "playing"
+                s.wait(1, one)
+                scenario = s.recorder.stop()
+                Scenario(scenario)
+                self.assertEqual(presses, made)
+                self.assertEqual([x for _, _, x in actions(scenario)][1], "hot-cue-2" if said else "hot-cue-8")
+
+    def test_a_made_hot_cue_a_model_cannot_delete_is_listed(self):
+        net = Prolink(World())
+        with patch.object(Prolink, "extra_buttons", staticmethod(lambda device: ["hot-cue-%d" % k for k in range(1, 9)])):
+            scenario, _ = self.moved_then_played(cues=[])
+        self.assertNotIn("hot-cue-delete-8", [x for _, _, x in actions(scenario)])
+        left = [x for x in scenario["steps"] if isinstance(x.get("made_cue"), dict)]
+        self.assertEqual(left[0]["made_cue"], {"player": 2, "slot": 8, "rbid": 99})
+        self.assertIn("clear hot cue H of track 99 by hand", left[0]["text"])
+        self.assertIn((False, left[0]["text"]), net.check_steps(scenario["steps"]))
 
     def test_the_first_play_keeps_its_target_when_recording_begins_on_that_cue(self):
         s = Session()
@@ -250,9 +323,9 @@ class Recording(unittest.TestCase):
         s.hear(player)
         scenario = s.recorder.stop()
         Scenario(scenario)
-        self.assertEqual([action for _, _, action in actions(scenario)], ["load 881", "seek 24", "play-pause"])
+        self.assertEqual([action for _, _, action in actions(scenario)], ["load 881", "play-pause"])
         play = next(step for step in scenario["steps"] if step.get("press") == "play-pause")
-        self.assertEqual(play["only_if"], {"source": 2, "slot": 3, "rbid": 881, "play": False, "place": 24})
+        self.assertIn("start it from beat 25 by hand", play["by_hand"])
 
     def test_a_capture_gives_the_same_scenario(self):
         one = Player(2)
@@ -273,7 +346,7 @@ class Recording(unittest.TestCase):
         scenario = from_capture(packets, "from a capture")
         self.assertEqual(scenario["name"], "from a capture")
         self.assertEqual([(player, action) for _, player, action in actions(scenario)],
-                         [(2, "load 99"), (2, "seek 0"), (2, "play-pause")])
+                         [(2, "load 99"), (2, "play-pause")])
 
 
 class Limits(unittest.TestCase):
@@ -378,71 +451,6 @@ class OnBeat(unittest.TestCase):
 
 
 class Replay(unittest.TestCase):
-    def test_an_unquantized_press_gives_a_required_seek_time_to_finish(self):
-        for press in ("play-pause", "cue"):
-            with self.subTest(press=press):
-                world = World()
-                release = threading.Event()
-                now = [0.0]
-                commands = []
-
-                def sleep(seconds):
-                    now[0] += seconds
-                    if now[0] >= 0.28:
-                        release.set()
-
-                def player_action(name, params):
-                    if "seek" in params:
-                        self.assertTrue(release.wait(1))
-                        return True, "at beat 32 after two jumps"
-                    commands.append(params["press"])
-                    return True, ""
-
-                world.protocol_action = player_action
-                world.player_state = lambda player: {"place": 32}
-                scenario = Scenario({"steps": [
-                    {"do": "player", "player": 2, "seek": 32, "required": True},
-                    {"at": 0.28, "do": "player", "player": 2, "press": press, "only_if": {"place": 32}},
-                ]})
-                results = scenario.run(world, clock=lambda: now[0], sleep=sleep)
-                self.assertEqual([ok for _, ok, _ in results], [True, True])
-                self.assertEqual(commands, [press])
-
-    def test_pending_seek_leaves_another_player_on_time_and_blocks_play(self):
-        world = World()
-        started, finished = threading.Event(), threading.Event()
-        sent = []
-
-        def player_action(name, params):
-            if "seek" in params:
-                started.set()
-                while not params["_cancel"]():
-                    finished.wait(0.005)
-                finished.set()
-                return False, "seek cancelled"
-            self.assertTrue(started.wait(1))
-            sent.append(params["player"])
-            return True, ""
-
-        world.protocol_action = player_action
-        now = [0]
-
-        def sleep(seconds):
-            now[0] += seconds
-
-        scenario = Scenario({"steps": [
-            {"do": "player", "player": 4, "seek": 24, "required": True},
-            {"do": "player", "player": 2, "press": "play-pause"},
-            {"at": 1, "do": "player", "player": 4, "press": "play-pause"},
-        ]})
-        results = scenario.run(world, clock=lambda: now[0], sleep=sleep)
-        self.assertEqual(sent, [2])
-        self.assertTrue(finished.is_set())
-        seek, ok, reason = results[-1]
-        self.assertEqual(seek["seek"], 24)
-        self.assertFalse(ok)
-        self.assertIn("did not reach beat 24", reason)
-
     def test_titles_and_the_on_air_changes_go_with_the_recording(self):
         s = Session()
         s.recorder.titles = lambda source, slot, rbid: {"title": "Night Drive", "artist": "Someone"} if rbid == 205 else None
@@ -493,6 +501,8 @@ class Replay(unittest.TestCase):
                  {"at": 1, "do": "player", "player": 3, "press": "play-pause"}]
         self.assertEqual(net.check_steps(steps), [(False, "player 3 is not on the link")])
         self.assertEqual(net.check_steps([{"at": 0, "do": "log", "text": "x"}]), [])
+        steps[1]["by_hand"] = "player 3: start it from beat 9 by hand"
+        self.assertIn((False, "player 3: start it from beat 9 by hand"), net.check_steps(steps))
 
 
 class Build(unittest.TestCase):

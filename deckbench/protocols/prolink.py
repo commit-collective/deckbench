@@ -2192,7 +2192,7 @@ class Prolink(Protocol):
 
     def player_do(self, params):
         """A scenario's `player` step on a real player, by its number: a button (`press`), CUE held for `hold` seconds,
-        a track to load (`load`, its rekordbox id, with `source` and `slot`), or `seek` to a beat. It goes through
+        or a track to load (`load`, its rekordbox id, with `source` and `slot`). It goes through
         the same checks as the page's own controls, Player control included. (ok, message)."""
         try:
             number = int(params["player"])
@@ -2203,11 +2203,6 @@ class Prolink(Protocol):
             return False, "no player %d on the link" % number
         api = lambda kind, value, extra=None: self.player_api(["player", device["ip"], kind, value],
                                                               dict({"number": [str(number)]}, **(extra or {})))
-        if "seek" in params:
-            if not set(device["extra_buttons"]) & set(transport.BEAT_JUMPS):
-                return False, "player %d (%s) has no beat jumps to seek with" % (number, device["model"])
-            return self.seek_player(number, int(params["seek"]), api, cancel=params.get("_cancel"),
-                                    expected=device["status"])
         if "load" in params:
             slot = params.get("slot", "usb")
             slot = self.SLOTS.get(str(slot).lower(), slot)
@@ -2227,68 +2222,6 @@ class Prolink(Protocol):
         if code >= 300:
             return False, body.get("error", "refused (%d)" % code)
         return True, "sent to player %d (not confirmed: expect_player checks what it does)" % number
-
-    SEEK_LIMIT = 20.0                   # seconds a seek may take
-    SEEK_MOVE = 1.5                     # seconds a beat jump has to show in the player's status
-
-    def seek_player(self, number, beat, api, cancel=None, expected=None):
-        """Brings a stopped player to a beat of its track (counted from 0) with beat jumps, the longest that fit, each
-        checked in its status before the next. Says how it went in the log and the events."""
-        from ..mixinfer import JUMPS, place_of, seek_presses
-        end, sent = time.monotonic() + self.SEEK_LIMIT, []
-        keys = ("source", "slot", "rbid")
-        state = self.player_state(number)
-        start = place_of(state)
-        track = tuple((expected or state).get(key) for key in keys)
-        previous, press = None, None
-        move_by = end
-        while True:
-            now = time.monotonic()
-            where = place_of(state)
-            if self.runtime.stopping.is_set() or (cancel and cancel()):
-                why = "seek cancelled"
-            elif not state.get("online"):
-                why = "the player went offline"
-            elif not track[-1]:
-                why = "no track was loaded"
-            elif tuple(state.get(key) for key in keys) != track:
-                why = "the track changed"
-            elif state.get("play"):
-                why = "it is playing"
-            elif where is None:
-                why = "the position is unknown"
-            elif where == beat:
-                why = None
-            elif where == previous and now >= move_by:
-                why = "it did not move on %s: it may not take beat jumps while stopped" % press
-            elif now >= end or (len(sent) >= 24 and where != previous):
-                why = "still %d beats away" % (beat - where)
-            elif where == previous:
-                self.runtime.stopping.wait(min(0.05, move_by - now))
-                state = self.player_state(number)
-                continue
-            else:
-                distance = max(-JUMPS[-1], min(JUMPS[-1], beat - where))
-                presses = seek_presses(distance, state.get("buttons") or [])
-                if presses:
-                    press = presses[0]
-                    code, body = api("command", press)
-                    sent.append(press)
-                    if code < 300:
-                        previous, move_by = where, min(end, time.monotonic() + self.SEEK_MOVE)
-                        state = self.player_state(number)
-                        continue
-                    why = body.get("error", "refused (%d)" % code)
-                else:
-                    why = "no beat jump can cover the remaining distance"
-            break
-        text = ("player %d is at beat %d after %d jump%s" % (number, beat, len(sent), "" if len(sent) == 1 else "s")
-                if why is None else "player %d did not reach beat %d: %s" % (number, beat, why))
-        if sent:
-            text += " (started at %s, last reported %s, sent %s)" % (start, where, ", ".join(sent))
-        log(text)
-        self.world.events.add("player_seek", number=number, beat=beat, jumps=len(sent), ok=why is None, text=text)
-        return why is None, text
 
     def known_track(self, source, slot, rbid):
         """What the bench has read of a track (title, artist...) from a player that had it loaded, or None."""
@@ -2332,9 +2265,6 @@ class Prolink(Protocol):
                 items.append((False, "player %d takes no button presses (PLAY, CUE): this %s has fader start only"
                               % (n, d["model"]) if d.get("fader_start_supported") else
                               "player %d takes no button presses (PLAY, CUE)" % n))
-            if any("seek" in s for s in acts) and not set(d["extra_buttons"]) & set(transport.BEAT_JUMPS):
-                items.append((False, "player %d (%s) has no beat jumps: it cannot be taken to where it played from"
-                              % (n, d["model"])))
             unsupported = (presses & transport.EXTRA_COMMANDS) - set(d["extra_buttons"])
             if unsupported:
                 items.append((False, "player %d (%s) does not support %s"
@@ -2344,6 +2274,11 @@ class Prolink(Protocol):
             st = d.get("status") or {}
             if st.get("play"):
                 items.append((False, "player %d is playing: stop it before the replay" % n))
+        for s in steps:                 # what the replay leaves to the owner: starts and hot cues to clear by hand
+            if s.get("by_hand"):
+                items.append((False, s["by_hand"]))
+            if isinstance(s.get("made_cue"), dict):
+                items.append((False, s.get("text") or "a hot cue Deckbench made: clear it by hand"))
         loads = []
         for s in mine:
             if s["do"] == "player" and "load" in s:
@@ -2398,11 +2333,7 @@ class Prolink(Protocol):
         device = next((d for d in self.monitor.snapshot() if d["number"] == number and d["kind"] == "player"), None)
         if device is None:
             return {}
-        from ..mixinfer import place_of
-        found = dict(device["status"] or {}, online=device["online"], model=device["model"],
-                     buttons=list(self.extra_buttons(device)))
-        found["place"] = place_of(found) if device["status"] else None
-        return found
+        return dict(device["status"] or {}, online=device["online"], model=device["model"])
 
     def action(self, name, params):
         if name == "mixer":

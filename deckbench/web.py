@@ -170,7 +170,8 @@ def serve(world, host="127.0.0.1", port=8750, allow_origins=(), token=None, trac
         (found for found in (p.known_track(source, slot, rbid) for p in world.protocols if hasattr(p, "known_track"))
          if found), None), analysis=lambda source, slot, rbid: next(
         (found for found in (p.known_analysis(source, slot, rbid) for p in world.protocols if hasattr(p, "known_analysis"))
-         if found), None))
+         if found), None), press=lambda number, button: threading.Thread(        # a hot cue pad that keeps a place
+        target=world.protocol_action, args=("player", {"player": number, "press": button}), daemon=True).start())
     mutation_lock = threading.RLock()
     folder = tracks or upload_store.default_dir()
 
