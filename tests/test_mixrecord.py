@@ -431,6 +431,42 @@ class Recording(unittest.TestCase):
                 else:
                     self.assertNotIn("draft", scenario)
 
+    def test_a_start_from_where_the_track_loaded_needs_no_hot_cue(self):
+        for move in (None, "jog", "search", "ms"):
+            with self.subTest(move=move):
+                s = Session()
+                one = Player(2, b"CDJ-3000")
+                pads(s, one, [])
+                one.track, one.state, one.beat = (2, 3, 98), "cued", 1
+                s.hear(one)
+                s.wait(1, one)
+                one.track = (2, 3, 99)                              # loaded, at its first beat
+                s.wait(1, one)
+                for _ in range(3):
+                    s.now = round(s.now + 0.03, 3)
+                    s.recorder.position(2, 0, 0.0, s.now)
+                if move == "jog":
+                    one.beat = 3
+                    s.wait(0.4, one)
+                    one.beat = 1
+                elif move == "search":
+                    one.state = "searching"
+                    s.wait(0.4, one)
+                    one.state = "cued"
+                elif move == "ms":                                 # jogged within its beat
+                    for _ in range(3):
+                        s.now = round(s.now + 0.03, 3)
+                        s.recorder.position(2, 120, 0.0, s.now)
+                s.wait(1, one)
+                one.state = "playing"
+                s.wait(1, one)
+                scenario = s.recorder.stop()
+                if move is None:
+                    Scenario(scenario)
+                    self.assertEqual([x for _, _, x in actions(scenario)], ["load 98", "load 99", "play-pause"])
+                else:
+                    self.assertDraft(scenario, "start from a hot cue")
+
     def test_a_play_from_a_paused_place_is_said_at_the_end(self):
         scenario, _ = self.cued_then_played(cues=[], stood="paused")
         self.assertFalse(any("start from a hot cue" in text for text in self.live))    # a hot cue may still be read
@@ -528,9 +564,8 @@ class Recording(unittest.TestCase):
             t += 0.2
             one.beat = 1 + int((t - 1.2) * 128 / 60)
             keep()
-        scenario = from_capture(packets, "from a capture")
-        self.assertEqual(scenario["name"], "Draft: from a capture")    # no cue list: no hot cue to start from
-        self.assertIn("start from a hot cue", " / ".join(scenario["problems"]))
+        scenario = from_capture(packets, "from a capture")      # started where it loaded: no hot cue needed
+        Scenario(scenario)
         self.assertEqual([(player, action) for _, player, action in actions(scenario)],
                          [(2, "load 99"), (2, "play-pause")])
 

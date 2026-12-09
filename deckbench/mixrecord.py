@@ -131,6 +131,11 @@ class MixRecorder:
             if last is not None:
                 if abs(ms - last[0]) < STILL_MS:
                     p["still"] = (ms, t)
+                    if not p.get("played") and p["last"].get("state") not in RUNNING:
+                        if p.get("load_ms") is None:
+                            p["load_ms"] = ms           # where it stands after its load, to the millisecond
+                        elif not same_ms(ms, p["load_ms"]):
+                            p["touched"] = True         # jogged within a beat
                     if p.get("parked") is not None and p.get("parked_ms") is None \
                             and p["last"].get("state") not in RUNNING:
                         p["parked_ms"] = ms             # where it stopped, to the millisecond
@@ -235,6 +240,9 @@ class MixRecorder:
             cue = start_cue(data, buttons, stood, place, detail.get("began"))
             if cue:
                 detail.update(press=cue["press"], cue_beat=cue["beat"], cue_ms=cue["ms"])
+            elif (not played and not p.get("touched") and not detail.get("held") and p.get("parked") == place
+                  and place == (p.get("loaded") or 0)):
+                detail["from_load"] = True              # loaded and not moved: the replay loads it and plays there
             elif data and "cues" in data and self.reread is not None:
                 detail["asked"] = t
                 self._reread(number)
@@ -335,7 +343,8 @@ class MixRecorder:
             self._learn(p, st)
             park(p, place_of(st) if st["rbid"] and st.get("state") not in RUNNING else None)
             p["loaded"] = p["parked"]
-            p["played"] = False
+            p["played"] = p["touched"] = False
+            p["load_ms"] = None
             if st["rbid"]:
                 add("load", rbid=st["rbid"], source=st["source"], slot=st["slot"], track_type=st.get("track_type"))
             else:
@@ -343,6 +352,8 @@ class MixRecorder:
             self._roles(p, prev, st, add)       # a change said with the load is a change too
             return
         was, now = prev["state"], st["state"]
+        if was in ("cued", "paused") and now not in RUNNING and place_of(prev) != place_of(st):
+            p["touched"] = True                         # moved while stopped: no longer where it loaded
         if was not in HELD and now in HELD:
             still = p.get("still")              # a CDJ-3000 said exactly where it stood
             p["hold"] = (t, place_of(prev), still[0] if still is not None and still[1] >= prev_t - 0.3 else None)
@@ -396,6 +407,7 @@ class MixRecorder:
         if p["parked"] is None and now not in RUNNING and st.get("rbid"):
             park(p, place_of(st), prev_t)
         if now == "searching" and was != "searching":
+            p["touched"] = True
             add("search")
         if was in RUNNING and now in RUNNING:
             p["follower"].follow(prev, st, t, prev_t)
@@ -607,8 +619,8 @@ def problem_of(kind, d, p, first_cues, final=True):
             and d.get("cue_ms") is None and not d.get("unknown_cues")):
         return ("recalled hot cue %s where Deckbench did not know its cue, so the replay could not check the pad: "
                 "wait for the track's hot cues to show before using it" % PADS[int(press.rsplit("-", 1)[1]) - 1])
-    if (kind == "play" and not press and not d.get("sent") and not d.get("already") and how == "buttons"
-            and "hot-cue-1" in Prolink.extra_buttons({"name": p.get("name") or ""})):
+    if (kind == "play" and not press and not d.get("sent") and not d.get("already") and not d.get("from_load")
+            and how == "buttons" and "hot-cue-1" in Prolink.extra_buttons({"name": p.get("name") or ""})):
         stood = (d.get("stood") or {}).get("state")
         where = ("" if d.get("place") is None else " at beat %d" % (d["place"] + 1)) + (
             ", where it was paused" if stood == "paused" else ", from its cue" if stood == "cued" else "")

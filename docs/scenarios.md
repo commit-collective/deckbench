@@ -146,7 +146,11 @@ player's pads or loads a track on it during the replay. The hot cues stay on the
 often as wanted. So a pad keeps one cue for the whole take: a pad used at two places is a problem, and so is a pad
 set from Deckbench, which the replay cannot do. Set hot cues on the player itself.
 
-On a model with hot cue pads (a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2), a PLAY on no hot cue of the track is a
+A track can also start where it loaded: load it, touch nothing, then press PLAY. The replay loads it and presses PLAY.
+Any move between the load and the PLAY (a jog, a search, a jump, CUE somewhere else) makes it a start that needs a hot
+cue. Where a track loads depends on the player's auto cue setting, so keep it the same for the replay.
+
+On a model with hot cue pads (a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2), any other PLAY on no hot cue of the track is a
 problem: from the player's cue, from CUE held, or from a place where it was paused. A model without pads plays from
 where it loaded or stopped, and a PLAY from anywhere else is a problem on it. A player that was playing when the
 recording began, or came on the link during it, is a problem too.
