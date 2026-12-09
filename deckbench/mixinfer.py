@@ -181,10 +181,10 @@ class Follower:
 
     def defer_cue(self, lo, hi, detail, loop=None, t=None):
         """A landing matched later: once the track's cue list comes, or, when no cue of it matched at `t`, once a list
-        read after `t` comes. The DJ may have set that hot cue during the take."""
+        read after `t` comes. The DJ may have set that hot cue during the take: a cue there wins over a beat jump."""
         if not (self.analysis or {}).get("grid") or "cues" not in self.analysis:
             self.unmatched_cues.append((lo, hi, detail, loop, None))
-        elif t is not None and "press" not in detail and self.ask is not None:
+        elif t is not None and not (detail.get("press") or "").startswith("hot-cue-") and self.ask is not None:
             self.unmatched_cues.append((lo, hi, detail, loop, t))
             self.ask()
 

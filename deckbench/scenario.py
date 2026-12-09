@@ -61,7 +61,8 @@ is not done and fails, and the scenario goes on.
 
 A hot cue press (`hot-cue-N`, `hot-cue-delete-N`) can have a `guard`, what that pad must hold before it goes:
 {"source", "slot", "rbid", "pad"}, `ms` (the hot cue's place, to 1 ms), `loop` (whether it is a loop) and `stopped`
-(true: the player is not playing). The pad must hold a hot cue. The pad is the button's. The bench reads
+(true: the player is not playing), and nothing else: a scenario with another key in a guard is refused. The pad must
+hold a hot cue. The pad is the button's. The bench reads
 the pad's cue list when the step's time comes, before it waits for its beat, and checks it all again, the pad read anew,
 right before the button goes down. A guarded delete is done only once a cue list read after it shows the pad empty. A
 guard that does not hold fails the step, and a `required` one ends the scenario.
@@ -91,6 +92,8 @@ DECK_ACTIONS = ("on", "off", "play", "stop", "sync", "unsync", "master", "releas
                 "unplug", "plug", "silence")
 ACTIONS = DECK_ACTIONS + ("loss", "log", "expect", "expect_unit", "expect_deck", "unit", "mixer", "player", "expect_player")
 REQUIRES = ("unit", "adapter")
+GUARD_NEEDS = {"source", "slot", "rbid", "pad"}
+GUARD_KEYS = GUARD_NEEDS | {"ms", "loop", "stopped"}     # a guard with another key is refused, never half checked
 RECORD_MIX = 4                  # what Record Mix makes now: a scenario of another version is not run
 
 
@@ -163,6 +166,9 @@ class Scenario:
             raise ScenarioError("step %r: only_if is a match against the player, on a player step" % (step,))
         if "guard" in step and (do != "player" or not isinstance(step["guard"], dict) or "press" not in step):
             raise ScenarioError("step %r: guard is what a hot cue pad holds, on a player step's press" % (step,))
+        if "guard" in step and (set(step["guard"]) - GUARD_KEYS or not GUARD_NEEDS <= set(step["guard"])):
+            raise ScenarioError("step %r: a guard has source, slot, rbid and pad, and may have %s, nothing else"
+                                % (step, ", ".join(sorted(GUARD_KEYS - GUARD_NEEDS))))
         target = step.get("phase_to")
         if target is not None and (do != "expect_player" or not isinstance(target, dict)
                                    or sum(k in target for k in ("player", "master")) != 1):
@@ -200,7 +206,7 @@ class Scenario:
                     break
                 sleep(min(wait, 0.2))
             began_step = time.time()
-            if step.get("do") == "player" and step.get("guard"):     # its pad read before its beat, not on it
+            if step.get("do") == "player" and "guard" in step:     # its pad read before its beat, not on it
                 ok, message = world.protocol_action("player_guard", step)
                 if not ok:
                     report(step, False, message)

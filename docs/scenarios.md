@@ -102,7 +102,8 @@ then an `expect_player` that checks it, at their seconds after the start of the 
 - SYNC on or off, MASTER taken
 
 A PLAY pressed while another player was the tempo master and playing keeps its place on the master's beat: it becomes
-a step `on_beat` that beat of the master's bar, sent half a bar before its time, so it lands on the beat nearest to
+a step `on_beat` that beat of the master's bar, sent half a bar before its time but not before the step recorded
+before it, so it lands on the beat nearest to
 where it was even if the tempo is not quite the same. Which beat it was is read from the players' statuses, which
 come five times a second: a PLAY pressed far from a beat may be put on the next one.
 
@@ -118,11 +119,14 @@ What is pressed on one of these players itself is worked out from what its statu
   recording. Replay checks the reported landing. A CDJ-3000 says its place to the millisecond, and a landing within
   40 ms of a hot cue is that cue. A place said so close to two jumps that it could be either one's is used for
   neither.
-- A PLAY from a player paused or cued on one of the DJ's hot cues is replayed as a press of that hot cue. A hot cue
+- A PLAY from a player paused or cued on one of the DJ's hot cues is replayed as a press of that hot cue. When the
+  statuses say it began to play somewhere else, a hot cue pressed on the player, that place says which cue. A hot cue
   the DJ set during the recording is read too: when a PLAY or a landing is on no hot cue Deckbench knows, it reads the
   track's cue list again and looks once more. A hot cue deleted from Deckbench is a problem, and so is a hot cue used
-  before Deckbench read where its cue is. Each hot cue the replay presses has a guard with that cue's place and type.
-- Any other move of a whole number of beats that the model has a jump for is a beat jump.
+  before Deckbench read where its cue is. Each hot cue the replay presses has a guard with that cue's place and type,
+  and is `required`: a pad that does not hold its cue ends the replay.
+- Any other move of a whole number of beats that the model has a jump for is a beat jump, unless the cue list read
+  after it has a hot cue where it landed.
 - A loop of 2 to 32 beats is known once it has gone round, and is made again with the beat loop of that length where it
   starts. A CDJ-3000 says its loop's length, short ones too. Half, double and RELOOP/EXIT follow, and PLAY resumes
   a paused loop. A loop that was left before it went round was not heard, and is left out.
@@ -139,7 +143,8 @@ track and presses that hot cue for the PLAY. Before that press it reads the pad 
 down: if the pad no longer holds that cue, of that type and at that place, the replay ends there with a message, and
 it never sets a cue. The read and the press are two messages to the player, so this holds only while nobody edits that
 player's pads or loads a track on it during the replay. The hot cues stay on the player, so the scenario replays as
-often as wanted.
+often as wanted. So a pad keeps one cue for the whole take: a pad used at two places is a problem, and so is a pad
+set from Deckbench, which the replay cannot do. Set hot cues on the player itself.
 
 On a model with hot cue pads (a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2), a PLAY on no hot cue of the track is a
 problem: from the player's cue, from CUE held, or from a place where it was paused. A model without pads plays from
@@ -174,8 +179,9 @@ Replaying needs what any `player` step needs: Player control on, and for the loa
 when one fails (a player missing, another model, a track that does not load) the replay ends there. Later, an
 expectation that fails says where the replay went another way, and the replay goes on.
 
-A capture of the link gives the same scenario offline: `python -m deckbench.mixrecord CAPTURE.json --out mix.json`
-reads Export capture's file or what `--capture` wrote. The API is `POST /api/mix/start`, `POST /api/mix/stop`, which
+A capture of the link gives a scenario offline: `python -m deckbench.mixrecord CAPTURE.json --out mix.json`
+reads Export capture's file or what `--capture` wrote. A capture holds no cue lists and no presses from Deckbench, so a
+take that starts from hot cues comes out of it as a draft. The API is `POST /api/mix/start`, `POST /api/mix/stop`, which
 answers `{"scenario": ...}`, and `GET /api/mix`.
 
 ## Expecting things of the device
@@ -202,7 +208,8 @@ A `player` step can have `only_if`, a match against that player as in `expect_pl
 command is skipped and the step fails.
 
 A hot cue press can have a `guard`, `{"source", "slot", "rbid", "pad"}` with `"ms"`, and optionally `"loop": false` and
-`"stopped": true`. The press must be that pad's `hot-cue-N` or `hot-cue-delete-N`, and a delete
+`"stopped": true`, and no other key: a scenario with another one is refused when it is read. The press must be that
+pad's `hot-cue-N` or `hot-cue-delete-N`, and a delete
 needs `ms`. Before the step waits for its time or beat, the bench reads that track's hot cues from the player. It sends
 the press only if the player has that track loaded and the pad holds a cue at `ms` (within a millisecond) of the type
 `loop` says. With `stopped`, the player must not be playing. All of it is checked again, the pad read anew,

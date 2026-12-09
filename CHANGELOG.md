@@ -25,11 +25,13 @@ player's track title is read even when every player number from 1 to 4 is taken.
 ### Scenarios
 
 - RECORD MIX in the Scenario tab records what the real players do as a scenario that replays it on them.
-- `python -m deckbench.mixrecord` makes the same scenario from a capture.
+- `python -m deckbench.mixrecord` makes a scenario from a capture. A capture holds no hot cues, so a take that
+  starts from them comes out as a draft.
 - A recording keeps the pads pressed from Deckbench, and works out the beat jumps, hot cues and loops pressed on the
   three models.
 - Start every track from a hot cue: set one on an empty pad while the player is stopped, then start with that pad.
   A PLAY from the player's cue or from a pause cannot be replayed. A hot cue set during the take is read too.
+  A pad keeps one cue for the whole take, and a pad set from Deckbench makes the take a draft.
 - A replay presses MASTER and SYNC as they were when the take began. RUN and the setup check the pitch fader of the
   tempo master and of a player without SYNC, within 0.05 %, and the replay checks it again where a player turned
   SYNC off or became the master. A move of that fader during the take cannot be replayed.

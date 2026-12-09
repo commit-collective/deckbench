@@ -1633,7 +1633,7 @@ class Prolink(Protocol):
             entry = self.waves.get(key)
             if entry is None:
                 return
-            retry = entry.get("retry_cues")
+            retry, rechecks = entry.get("retry_cues"), entry.get("rechecks", 0)
         cues, asked = None, time.time()             # the list holds what the player had at least from then on
         try:
             cues = read_track_cues(source["ip"], sender.address, sender.number, key[3], key[4], self.ports.query)
@@ -1642,8 +1642,8 @@ class Prolink(Protocol):
         with self.wave_lock:
             if self.waves.get(key) is entry and entry.get("retry_cues") == retry:
                 entry.update({"retry_cues": time.time() + 30} if cues is None else {"cues": cues, "cues_at": asked})
-                if cues is not None:
-                    entry.pop("recheck_cues", None)
+                if cues is not None and entry.get("rechecks", 0) == rechecks:
+                    entry.pop("recheck_cues", None)     # a reread asked for during this read waits for the next
                 elif "recheck_cues" in entry:
                     entry["recheck_cues"] = time.time() + 30
 
@@ -1659,7 +1659,7 @@ class Prolink(Protocol):
                 entry.pop("cues", None)
                 entry["retry_cues"] = time.time() + 0.5
             else:                                       # a recall: read the list again, for the cue it recalled
-                entry["recheck_cues"] = time.time() + 0.5
+                entry.update(recheck_cues=time.time() + 0.5, rechecks=entry.get("rechecks", 0) + 1)
 
     def known_analysis(self, source, slot, rbid):
         """The grid, and the hot cues if they were read (with `cues_at`, the time from which they hold), of a track
@@ -1678,7 +1678,8 @@ class Prolink(Protocol):
         with self.wave_lock:
             for k, entry in self.waves.items():
                 if (k[1], k[3], k[4]) == (source, slot, rbid) and "cues" in entry:
-                    entry["recheck_cues"] = min(entry.get("recheck_cues", time.time() + 0.5), time.time() + 0.5)
+                    entry.update(recheck_cues=min(entry.get("recheck_cues", time.time() + 0.5), time.time() + 0.5),
+                                 rechecks=entry.get("rechecks", 0) + 1)
 
     def wave_key(self, device):
         """(key, sender, source, None) for a player's track whose waveform can be read, or (None, None, None, why).
@@ -2234,7 +2235,7 @@ class Prolink(Protocol):
                     self.keep_held_cue(device["ip"])
                 api("command", "cue-up")
         elif "press" in params:
-            if params.get("guard"):
+            if "guard" in params:
                 return self.guarded_press(device, str(params["press"]), params["guard"], api)
             code, body = api("command", str(params["press"]))
         else:
