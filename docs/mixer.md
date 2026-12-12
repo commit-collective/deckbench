@@ -43,7 +43,7 @@ In a scenario:
 
 - The unit says it is on air (its status flag) when the mixer's channel 1 is open and the master up, and not when either is
   down, within about a second.
-- It does not start when a mixer sends player 1 a fader start command. It is a unit in drum machine mode.
+- It does not start when a mixer sends player 1 a fader start command. It is a unit in Drum Machine mode.
 - It goes on following its tempo master when the master's channel goes off air.
 - With no master, and two decks playing and synced, one on air and one not, pressing SYNC on the unit did not make it
   follow either. The firmware's choice of a deck to sync to ranks the decks by their flags (on air among them), but nothing

@@ -54,7 +54,7 @@ Options (`python -m deckbench --help`):
 - `--dj-interface NAME`: on Windows, Linux or macOS, use existing IPv4 addresses and their mask from a named interface.
   Requires enough addresses on one subnet and cannot be combined with `--bind` or `--netmask`
 - `--strict`: the decks behave as a CDJ-2000NXS2 or an XDJ-1000MK2 does: they serve the players 1 to 4 that announced
-  themselves, a fifth device gets no answer and a unit that is not a player (a DJS-1000 in drum machine mode) has its
+  themselves, a fifth device gets no answer and a unit that is not a player (a DJS-1000 in Drum Machine mode) has its
   requests turned down
 - `--audio-port PORT`, `--audio-decks N,N`: the decks' sound on a TCP port, in real time (see [docs/audio.md](audio.md))
 - `--track DECK=FILE@BPM[@START]`: a deck plays your own sound file (a WAV, or what ffmpeg reads) instead of its drum loop, at the
