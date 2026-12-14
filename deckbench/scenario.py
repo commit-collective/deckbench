@@ -178,14 +178,17 @@ class Scenario:
         if do == "player" and ("press" in step) == ("load" in step):
             raise ScenarioError("step %r: player needs press or load" % (step,))
 
-    def run(self, world, clock=time.time, sleep=time.sleep, log=None, on_step=None, cancel=None):
+    def run(self, world, clock=time.time, sleep=time.sleep, log=None, on_step=None, cancel=None, on_begin=None):
         """Runs the steps against the World, at their times (`clock` and `sleep` can be replaced to test). The results.
-        `on_step(step, ok, message)` is called after each step, and the run ends early when `cancel()` is true."""
+        `on_step(step, ok, message)` is called after each step, and the run ends early when `cancel()` is true.
+        `on_begin(at)` is told when the steps' clock starts."""
         results = []
         self.skipped = self.unmet(world, clock, sleep, cancel)
         if self.skipped:
             return results
         begin = clock()
+        if on_begin:
+            on_begin(begin)
         first_event = len(world.events.items)
 
         def report(step, ok, message):
@@ -392,8 +395,9 @@ class Runner:
         self.state = {"running": False, "name": None, "total": 0, "results": [], "failed": 0, "stopped": False,
                       "skipped": None}
 
-    def start(self, data):
-        """Starts playing `data` (what a scenario file holds). ScenarioError if it is not one, RuntimeError if one plays."""
+    def start(self, data, on_begin=None):
+        """Starts playing `data` (what a scenario file holds). ScenarioError if it is not one, RuntimeError if one plays.
+        `on_begin(at)` is told when its steps' clock starts."""
         scenario = Scenario(data)
         with self.lock:
             if self.state["running"]:
@@ -401,7 +405,7 @@ class Runner:
             self.stopping = False
             self.state = {"running": True, "name": scenario.name, "total": len(scenario.steps), "results": [],
                           "failed": 0, "stopped": False, "skipped": None}
-        self.thread = threading.Thread(target=self._play, args=(scenario,), daemon=True)
+        self.thread = threading.Thread(target=self._play, args=(scenario, on_begin), daemon=True)
         self.thread.start()
 
     def _on_step(self, step, ok, message):
@@ -411,9 +415,9 @@ class Runner:
             if not ok:
                 self.state["failed"] += 1
 
-    def _play(self, scenario):
+    def _play(self, scenario, on_begin=None):
         try:
-            scenario.run(self.world, on_step=self._on_step, cancel=lambda: self.stopping)
+            scenario.run(self.world, on_step=self._on_step, cancel=lambda: self.stopping, on_begin=on_begin)
         finally:
             with self.lock:
                 self.state["running"] = False

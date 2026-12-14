@@ -1337,7 +1337,8 @@ function showMix(m) {
   b.setAttribute("aria-pressed", String(!!m.recording));
   /* short while it records, to stay on the row of RUN: what it has heard is in its title */
   b.textContent = m.recording ? "● " + Math.floor(m.seconds / 60) + ":" + String(Math.floor(m.seconds % 60)).padStart(2, "0") : "Record mix";
-  b.title = m.recording ? "Recording the real players: press to stop. " + m.players.length + " player" + (m.players.length === 1 ? "" : "s") +
+  $("mixover").disabled = !!m.recording;
+  b.title = m.recording ? (m.arm ? "Recording player " + m.arm.join(", ") + " over “" + m.over + "”" : "Recording the real players") + ": press to stop. " + m.players.length + " player" + (m.players.length === 1 ? "" : "s") +
     " heard, " + m.events + " change" + (m.events === 1 ? "" : "s") + " so far" : "Record what the real players do, as a scenario that plays it again on them";
   if (m.recording) {
     const problems = m.problems || [];
@@ -1376,6 +1377,21 @@ $("mixrec").addEventListener("click", async () => {
   const notes = (sc.notes || []).length;
   toast(sc.steps.length ? "Recorded as “" + sc.name + "”, kept in this browser" + (notes ? ". " + notes + " thing" + (notes > 1 ? "s" : "") + " to do by hand: see its notes" : "") + "." :
     "Nothing was heard from real players.", sc.steps.length ? "ok" : undefined);
+});
+/* An overdub: the take in the editor is replayed without the players asked for, and only they are recorded. The new
+   take, the old one with their part replaced, comes back as RECORD MIX stops */
+$("mixover").addEventListener("click", async () => {
+  const r = validate();
+  if (r.error || !r.data.record_mix || r.data.draft)
+    return toast("Put a take Record Mix made in the editor first, one that is not a draft.");
+  const had = [...new Set(r.data.steps.map((s) => s.player).filter(Boolean))].sort((a, b) => a - b);
+  const answer = prompt("The players to record over “" + r.data.name + "”, for example 3 or 2,3. The bench replays the others" +
+    (had.length ? " (the take has player " + had.join(", ") + ")" : "") + ". Have them stopped with their tracks loaded.", "");
+  if (!answer) return;
+  const arm = answer.split(/[\s,]+/).filter(Boolean).map(Number);
+  const got = await act("api/mix/start", {body: JSON.stringify({over: r.data, arm})});
+  mixProblems = 0;
+  if (got) { showMix(got); toast("Recording player " + got.arm.join(", ") + " over the take. Wait for its setup, then play. Press RECORD MIX to stop.", "ok"); }
 });
 (async () => { try { showMix(await (await transport.fetch("api/mix")).json()); } catch (e) { /* an older bench */ } })();
 

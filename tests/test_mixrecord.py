@@ -5,7 +5,8 @@ import unittest
 from unittest.mock import patch
 
 from deckbench.core import Deck, World
-from deckbench.mixrecord import MixRecorder, build, cue_landing, from_capture, landing, precise, problem_of
+from deckbench.mixrecord import (MixRecorder, backing, backing_ended, build, cue_landing, from_capture, landing,
+                                  overdub_of, player_of, precise, problem_of)
 from deckbench.protocols import transport
 from deckbench.protocols.prolink import Ports, Prolink
 from deckbench.scenario import RECORD_MIX, Scenario, ScenarioError
@@ -1323,6 +1324,101 @@ class Build(unittest.TestCase):
         Scenario(scenario)
         self.assertEqual([x["at"] for x in scenario["steps"]], sorted(x["at"] for x in scenario["steps"]))
         self.assertIn("came on the link", scenario["notes"][0])
+
+
+class Overdub(unittest.TestCase):
+    """Some players recorded again over a take, while the bench replays the others."""
+    CUES = [{"slot": 3, "ms": round(65 * 60000 / 128), "loop": False}]
+
+    def take(self, number=2):
+        """A take of player `number`: loaded, cued on its hot cue C at beat 66, then played from there."""
+        s = Session()
+        pads(s, None, self.CUES)
+        one = Player(number)
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+        s.hear(one)
+        s.wait(2, one)
+        one.state, one.beat = "cued", 65
+        s.wait(2, one)
+        one.state = "playing"
+        s.wait(1, one)
+        take = s.recorder.stop()
+        Scenario(take)
+        return take
+
+    def over(self, take, arm, play_at=14.0, also=()):
+        """An overdub of the players `arm` over `take`: player 3, loaded and cued on C, played at `play_at` seconds,
+        with the players `also` heard as the replay drives them. The new take."""
+        s = Session()
+        pads(s, None, self.CUES)
+        s.recorder.start(now=s.now, over=take, only=arm)
+        s.recorder.align(s.now + 0.05)
+        three = Player(3)
+        three.track, three.state, three.beat = (2, 3, 99), "cued", 65
+        others = [Player(n) for n in also]
+        for p in others:
+            p.track, p.state, p.beat = (2, 3, 99), "cued", 1
+        s.hear(three, *others)
+        s.wait(play_at - 0.2, three, *others)
+        for p in others:
+            p.state = "playing"                     # the replay plays it: not kept
+        three.state = "playing"
+        s.wait(2, three, *others)
+        return s.recorder.stop()
+
+    def test_a_player_added_over_a_take_keeps_the_take(self):
+        take = self.take()
+        new = self.over(take, [3], also=[2])
+        Scenario(new)
+        self.assertEqual(new["name"], take["name"] + " + player 3")
+        self.assertEqual([s for s in new["steps"] if player_of(s) == 2], [s for s in take["steps"] if player_of(s) == 2])
+        presses = [(s["player"], s.get("press") or s.get("load")) for s in new["steps"] if s["do"] == "player"]
+        self.assertIn((3, "hot-cue-3"), presses)
+        start = next(s for s in new["steps"] if s.get("player") == 3 and s.get("press") == "hot-cue-3")
+        self.assertAlmostEqual(start["at"], 13.75, delta=0.5)      # on the replay's clock, not after a setup of its own
+
+    def test_a_player_recorded_again_replaces_its_part(self):
+        take = self.take(3)
+        new = self.over(take, [3], play_at=20.0)
+        Scenario(new)
+        starts = [s["at"] for s in new["steps"] if s.get("player") == 3 and s.get("press") == "hot-cue-3"]
+        self.assertEqual(len(starts), 1)
+        self.assertAlmostEqual(starts[0], 19.75, delta=0.5)
+
+    def test_a_move_during_the_replays_setup_or_a_player_not_heard_is_a_draft(self):
+        take = self.take()
+        new = self.over(take, [3], play_at=4.0)
+        self.assertTrue(new["draft"])
+        self.assertIn("moved during the replay's setup", " ".join(new["problems"]))
+        new = self.over(take, [3, 4])
+        self.assertIn("player 4: not heard", " ".join(new["problems"]))
+
+    def test_the_replay_under_an_overdub_leaves_its_players_out(self):
+        take = self.take()
+        under = backing(take, [2])
+        self.assertEqual([s for s in under["steps"] if player_of(s) == 2], [])
+        Scenario(under)
+        self.assertEqual(player_of({"do": "log", "text": "player 12: CUE held"}), 12)
+        self.assertIsNone(player_of({"do": "log", "text": "the players"}))
+
+    def test_an_overdub_names_a_take_and_its_players(self):
+        take = self.take()
+        self.assertEqual(overdub_of({}), (None, None))
+        self.assertEqual(overdub_of({"over": take, "arm": [3, 3, 1]}), (take, [1, 3]))
+        for arm in ([], [0], [7], ["3"], [True], None):
+            with self.subTest(arm=arm), self.assertRaises(ValueError):
+                overdub_of({"over": take, "arm": arm})
+        with self.assertRaises(ScenarioError):
+            overdub_of({"over": dict(take, draft=True, problems=["x"]), "arm": [3]})
+        with self.assertRaises(ScenarioError):
+            overdub_of({"over": {"name": "by hand", "steps": []}, "arm": [3]})
+
+    def test_a_replay_that_ended_early_is_a_problem(self):
+        self.assertIsNone(backing_ended({"results": [{"at": 1, "ok": False, "what": "x", "message": "late"}]}))
+        ended = backing_ended({"results": [{"at": 61, "ok": False, "what": "player 2",
+                                             "message": "not playing (required: the scenario ends here)"}]})
+        self.assertIn("1:01.0: the take's replay ended", ended[1])
+        self.assertIn("not replayed", backing_ended({"skipped": "no unit"})[1])
 
 
 if __name__ == "__main__":

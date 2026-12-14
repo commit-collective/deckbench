@@ -25,7 +25,8 @@
     POST /api/scenario/stop          ends it
     GET  /api/mix                    a recording of the real players' mix: recording, seconds, players, events,
                                      problems (what it cannot replay exactly, as they happen)
-    POST /api/mix/start              begins one (409 if one runs)
+    POST /api/mix/start              begins one (409 if one runs). With {"over": take, "arm": [n, ...]} as its body, an
+                                     overdub: the bench replays the take without those players and records only them
     POST /api/mix/stop               ends it: {"scenario": ...}, the scenario that plays it again (see mixrecord.py),
                                      a draft (`draft`, `problems`) when the take has something it cannot replay
     POST /api/scenario/check         is everything there that the scenario in the body needs of the real players?
@@ -97,7 +98,7 @@ from .audio import AudioError
 from . import uploads as upload_store
 from .core import log
 from .journal import Journal
-from .mixrecord import MixRecorder
+from .mixrecord import MixRecorder, backing, backing_ended, overdub_of
 from .scenario import Runner, Scenario, ScenarioError
 
 UI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui")
@@ -532,14 +533,39 @@ def serve(world, host="127.0.0.1", port=8750, allow_origins=(), token=None, trac
                     return self.send(400, encode_json({"error": "no Pro DJ Link here to hear players on"}))
                 if mix.recording:
                     return self.send(409, encode_json({"error": "a mix is being recorded"}))
+                over = arm = None
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > 1024 * 1024:
+                    return self.send(413, '{"error": "invalid take length"}')
+                body = self.rfile.read(length) if length else b""
+                if body.strip():
+                    try:
+                        over, arm = overdub_of(json.loads(body.decode("utf-8")))
+                    except (ValueError, UnicodeDecodeError) as e:
+                        return self.send(400, encode_json({"error": "not an overdub: %s" % e}))
+                    except ScenarioError as e:
+                        return self.send(400, encode_json({"error": str(e)}))
+                if over is not None and runner.snapshot()["running"]:
+                    return self.send(409, encode_json({"error": "a scenario is playing: stop it first"}))
                 for monitor in monitors:
                     monitor.mix = mix
-                mix.start()
+                mix.start(over=over, only=arm)
+                if over is not None:
+                    try:
+                        runner.start(backing(over, arm), on_begin=mix.align)
+                    except (ScenarioError, RuntimeError) as e:
+                        mix.cancel()
+                        return self.send(409, encode_json({"error": str(e)}))
                 return self.send(200, encode_json(mix.snapshot()))
             if parts == ["api", "mix", "stop"]:
                 if not mix.recording:
                     return self.send(409, encode_json({"error": "no mix is being recorded"}))
-                return self.send(200, encode_json({"scenario": mix.stop()}))
+                problems = []
+                if mix.over is not None:            # the take's replay ends with the overdub
+                    runner.stop()
+                    ended = backing_ended(runner.snapshot())
+                    problems = [ended] if ended else []
+                return self.send(200, encode_json({"scenario": mix.stop(problems=problems)}))
             if parts == ["api", "scenario", "clear"]:
                 try:
                     runner.clear()

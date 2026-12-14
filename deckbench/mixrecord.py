@@ -32,9 +32,15 @@ a cue list the bench reads again after it.
 What the recorder knows it cannot replay exactly is a problem (`problems`): a start from no hot cue, a hot cue it
 could not find, and moves it cannot tell. Each is said as it happens. A take with problems is a draft: it says
 `draft` and is not replayed.
+
+An overdub records some players over a take (`start(over=take, only=players)`): the bench replays the take without
+those players (`backing`), and the recorder keeps only them. The new take is the old one with their part replaced:
+the other players' steps as they were, theirs from this recording, on the replay's clock (`overdub`). A player
+that moves during the replay's setup, or is not heard, makes the new take a draft.
 """
 import argparse
 import json
+import re
 import threading
 import time
 
@@ -43,7 +49,7 @@ from .protocols import transport as player_transport
 from .protocols.monitor import model_title
 from .protocols.transport import BEAT_LOOPS, HOT_CUES, BEAT_JUMPS
 from .protocols.prolink import Prolink
-from .scenario import RECORD_MIX
+from .scenario import RECORD_MIX, Scenario, ScenarioError
 
 RUNNING = ("playing", "looping")
 HELD = ("cue playing",)     # held on CUE: it plays from its cue while held
@@ -79,17 +85,37 @@ class MixRecorder:
         self.recalls = []
         self.first_cues = {}        # track: the DJ's hot cue pads when the recording first knew its cues
         self.problems = []          # (t, text): what the recording cannot replay exactly
+        self.only = None            # the players an overdub records (all when None)
+        self.over = None            # the take an overdub records over
+        self.shift = 0.0            # how long after the recording began the replay of that take began
 
     @property
     def recording(self):
         return self.began is not None
 
-    def start(self, now=None):
+    def start(self, now=None, over=None, only=None):
+        """Begins a recording, of every player, or an overdub of the players `only` over the take `over`."""
         with self.lock:
             self.began = self.clock() if now is None else now
+            self.over, self.only, self.shift = over, set(only) if only else None, 0.0
             self.players, self.events = {}, []
             self.first_cues, self.problems, self.swept, self.unsettled = {}, [], 0, []
             self.recalls = []           # (number, track, details) of pad presses waiting for a cue list read after them
+
+    def align(self, at):
+        """The replay of an overdub's take began at `at`: its clock and the recording's are this far apart."""
+        with self.lock:
+            if self.began is not None:
+                self.shift = max(0.0, at - self.began)
+
+    def cancel(self):
+        """Ends a recording with nothing kept."""
+        with self.lock:
+            self.began = self.over = self.only = None
+
+    def ours(self, number):
+        """Whether player `number` is one this recording keeps: an overdub hears the others but keeps nothing of them."""
+        return self.only is None or number in self.only
 
     def observe(self, number, name, st, now):
         """A status of player `number`, whose device name is `name` (the monitor's status dict), heard at `now`."""
@@ -152,7 +178,7 @@ class MixRecorder:
         """A problem: something the recording cannot replay exactly, said as it happens. One an `event` holds is
         judged again at the end, when the tracks' hot cues may tell more."""
         text = "%s: player %d: %s" % (clock(t), number, what)
-        if all(text != known for _, known, _ in self.problems):
+        if self.ours(number) and all(text != known for _, known, _ in self.problems):
             self.problems.append((t, text, event))
 
     def _sweep(self, now):
@@ -453,21 +479,28 @@ class MixRecorder:
         with self.lock:
             return {"recording": self.began is not None,
                     "seconds": round(self.clock() - self.began, 1) if self.began is not None else 0,
-                    "players": sorted(self.players), "events": len(self.events),
+                    "players": sorted(n for n in self.players if self.ours(n)),
+                    "events": sum(1 for e in self.events if self.ours(e[1])),
+                    "over": self.over.get("name") if self.over else None,
+                    "arm": sorted(self.only) if self.only else None,
                     "problems": [text for _, text, _ in sorted(self.problems, key=lambda x: x[0])]}
 
-    def stop(self, name=None):
-        """Ends the recording: the scenario (a dict, with its `notes`). Nothing heard gives a scenario with no steps."""
+    def stop(self, name=None, problems=()):
+        """Ends the recording: the scenario (a dict, with its `notes`). Nothing heard gives a scenario with no steps.
+        `problems`, (t, text), are more of them, such as a replay of an overdub's take that ended early."""
+        more = list(problems)
         with self.lock:
             now = self.clock() - self.began if self.began is not None else 0.0
             for n, p in self.players.items():
                 self._learn(p, p["last"])
                 self._recalled(p["last"])
                 p["follower"].reset()
-            began, players, events = self.began, self.players, list(self.events)
+            players = {n: p for n, p in self.players.items() if self.ours(n)}
+            events = [e for e in self.events if self.ours(e[1])]
+            began, over, only, shift = self.began, self.over, self.only, self.shift
             first_cues = self.first_cues
-            problems = [(t, text) for t, text, event in self.problems if not event]
-            self.began = None
+            problems = [(t, text) for t, text, event in self.problems if not event] + more
+            self.began = self.over = self.only = None
         if self.analysis:
             precise(players, events, self.analysis)
         found = [(t, n, problem_of(kind, d, players.get(n) or {}, first_cues)) for t, n, kind, d in events]
@@ -476,7 +509,11 @@ class MixRecorder:
             if text and all(text != known for _, known in problems):
                 problems.append((t, text))
         stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(began if began else time.time()))
-        scenario = build(players, events, name or "Mix recorded %s" % stamp, self.titles)
+        if over is not None:
+            scenario, found = overdub(over, players, events, sorted(only), self.titles, shift, name)
+            problems += found
+        else:
+            scenario = build(players, events, name or "Mix recorded %s" % stamp, self.titles)
         if problems:
             scenario = dict(scenario, name="Draft: " + scenario["name"], draft=True,
                             problems=[text for _, text in sorted(problems, key=lambda x: x[0])])
@@ -666,9 +703,10 @@ def transport(p):
     return Prolink.transport_method({"name": p.get("name") or p.get("model") or ""})
 
 
-def build(players, events, name, titles=None):
+def build(players, events, name, titles=None, lead=None, zero=None):
     """The scenario of a recording: `players` as MixRecorder keeps them, `events` its (t, number, kind, details).
-    `titles(source, slot, rbid)` names the tracks the bench read."""
+    `titles(source, slot, rbid)` names the tracks the bench read. The setup takes `lead` seconds (by default what
+    the loads need), and an event at t is at `zero` + t (by default after the setup)."""
     notes, setup, steps = [], [], []
 
     def named(source, slot, rbid):
@@ -684,7 +722,8 @@ def build(players, events, name, titles=None):
     def track(rbid, title):
         return "track %d%s" % (rbid, " (%s)" % title if title else "")
     loads = {n: p for n, p in sorted(players.items()) if p["first_t"] <= JOINED and p["first"].get("rbid")}
-    lead = SETUP if loads else SETUP_PLAIN
+    lead = lead_of(players) if lead is None else lead
+    zero = lead if zero is None else zero
 
     def note(at, text):
         notes.append("%s: %s" % (clock(at), text))
@@ -743,7 +782,7 @@ def build(players, events, name, titles=None):
     for t, n, kind, d in events:
         if kind == "loop" and d.get("by_start"):
             continue
-        at = round(lead + t, 2)
+        at = round(zero + t, 2)
         how = transport(players.get(n, {}))
         if kind in ("play", "pause", "cue", "cue_hold") and how != "buttons":
             fader = how == "fader"
@@ -773,7 +812,7 @@ def build(players, events, name, titles=None):
                             d.get("result"), 1))
         elif d.get("press") and (kind in ("jump", "loop", "loop_end")
                                  or kind == "loop_resize" and d["of"].get("press")):
-            at_, step, confirm, within = inferred(max(0.0, round(lead + d.get("at", t), 2)), n, kind, d,
+            at_, step, confirm, within = inferred(max(0.0, round(zero + d.get("at", t), 2)), n, kind, d,
                                                   players[n]["model"])
             actions.append((at_, guarded(step, d), confirm, within))
         elif kind == "play" and d.get("press"):
@@ -861,6 +900,95 @@ def build(players, events, name, titles=None):
     if notes:
         scenario["notes"] = notes
     return scenario
+
+
+def lead_of(players):
+    """The seconds a replay's setup takes before the first recorded event: longer when a player loads a track."""
+    return SETUP if any(p["first_t"] <= JOINED and p["first"].get("rbid") for p in players.values()) else SETUP_PLAIN
+
+
+def player_of(step):
+    """The player a step of a take is about, or None: a log step names it first ("player 2: ...")."""
+    if step.get("do") in ("player", "expect_player"):
+        return step.get("player")
+    found = re.match(r"player (\d+)\b", step.get("text") or "") if step.get("do") == "log" else None
+    return int(found.group(1)) if found else None
+
+
+def setup_lead(take):
+    """The seconds of a take's setup: its last setup check of each player comes half a second before the end."""
+    starts = [s["at"] for s in take.get("steps") or () if s.get("do") == "expect_player" and "start" in s]
+    return round(min(starts) + 0.5, 2) if starts else SETUP_PLAIN
+
+
+def overdub_of(data):
+    """The take and the players an overdub request ({"over": take, "arm": [n, ...]}) names, or (None, None) for a
+    plain recording. ScenarioError or ValueError when it is not one."""
+    if not isinstance(data, dict):
+        raise ValueError("expected an object")
+    over, arm = data.get("over"), data.get("arm")
+    if over is None and arm is None:
+        return None, None
+    if not isinstance(over, dict):
+        raise ValueError("over is the take to record over")
+    Scenario(over)                              # not a draft, and of this version
+    if over.get("record_mix") != RECORD_MIX:
+        raise ScenarioError("%s was not made by Record Mix: only a take can be recorded over"
+                            % over.get("name", "this scenario"))
+    if (not isinstance(arm, list) or not arm
+            or any(isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 6 for n in arm)):
+        raise ValueError("arm is the players to record, from 1 to 6")
+    return over, sorted(set(arm))
+
+
+def backing(take, armed):
+    """The take without the players an overdub records: what the bench replays under it."""
+    return {"name": "%s, without player %s" % (take.get("name", "take"), ", ".join(map(str, armed))),
+            "record_mix": take.get("record_mix"),
+            "steps": [s for s in take.get("steps") or () if player_of(s) not in armed]}
+
+
+def overdub(take, players, events, armed, titles, shift, name=None):
+    """The take with the `armed` players' part replaced by a recording of them made over its replay (`players` and
+    `events` as build takes them, `shift` seconds after the recording began), and its problems, (t, text)."""
+    lead = setup_lead(take)
+    longer = max(lead, lead_of(players)) - lead      # the new part loads a track: the setup takes longer
+    problems, early = [], set()
+    for n in armed:
+        if n not in players:
+            problems.append((0.0, "player %d: not heard: put it on the link, stopped, before recording over the take"
+                             % n))
+    for t, n, kind, d in events:
+        if t - shift < lead and n not in early:
+            early.add(n)
+            problems.append((t, "%s: player %d: moved during the replay's setup: wait for its first %g seconds"
+                             % (clock(t), n, lead)))
+    part = build(players, events, "", titles, lead=lead + longer, zero=longer - shift)
+    before = {player_of(s) for s in take.get("steps") or ()}
+    kept = [dict(s, at=round(s["at"] + longer, 2)) for s in take.get("steps") or () if player_of(s) not in armed]
+    for s in kept:
+        to = (s.get("on_beat") or s.get("phase_to") or {}).get("player")
+        if to in armed and to in before and s.get("on_beat"):
+            problems.append((s["at"], "%s: player %d: its start was on the beats of player %d, recorded again: "
+                                      "record them together" % (clock(s["at"]), s["player"], to)))
+    steps = sorted(kept + part["steps"], key=lambda s: s["at"])
+    scenario = {"name": name or "%s + player %s" % (take.get("name", "take"), ", ".join(map(str, armed))),
+                "record_mix": RECORD_MIX, "steps": steps}
+    notes = ["%s: %s" % (clock(s["at"]), s["text"]) for s in steps if s["do"] == "log"]
+    if notes:
+        scenario["notes"] = notes
+    return scenario, problems
+
+
+def backing_ended(state):
+    """The problem of an overdub whose take's replay did not go to its end, from the runner's state, or None."""
+    if state.get("skipped"):
+        return (0.0, "the take was not replayed under the recording: %s" % state["skipped"])
+    for r in state.get("results") or ():
+        if not r["ok"] and "(required" in (r.get("message") or ""):
+            return (r["at"], "%s: the take's replay ended under the recording: %s: %s"
+                    % (clock(r["at"]), r["what"], r["message"]))
+    return None
 
 
 LOOP_BUTTONS = {"loop-in", "loop-out", "loop-half", "loop-double", "four-beat-loop", "reloop-exit"}

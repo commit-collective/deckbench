@@ -190,7 +190,25 @@ expectation that fails says where the replay went another way, and the replay go
 A capture of the link gives a scenario offline: `python -m deckbench.mixrecord CAPTURE.json --out mix.json`
 reads Export capture's file or what `--capture` wrote. A capture holds no cue lists and no presses from Deckbench, so a
 take that starts from hot cues comes out of it as a draft. The API is `POST /api/mix/start`, `POST /api/mix/stop`, which
-answers `{"scenario": ...}`, and `GET /api/mix`.
+answers `{"scenario": ...}`, and `GET /api/mix`. An overdub is `POST /api/mix/start` with `{"over": take, "arm": [3]}`
+as its body.
+
+### Recording over a take
+
+OVERDUB builds a mix up in passes. Put a take in the editor and press OVERDUB. Name the players to record, such as
+`3` or `2,3`. The bench replays the take without those players, and records only them. Press RECORD MIX to stop. The
+new take is the old one with the recorded players' part replaced: the other players' steps as they were, and theirs
+from this pass, on the take's clock. It is put in the editor and kept under the take's name with "+ player 3". The
+take itself stays as it was, so each pass is a new take.
+
+A player can be new to the take, or one it had. One it had loses its old part. Have the recorded players on the link,
+stopped, with their tracks loaded, as for a recording. The replay's setup comes first: touch nothing on them until it
+ends, 12 seconds when the take loads tracks. A recorded player that moves during the setup, or is not heard, makes the
+new take a draft. So does a replay that ends early, and a start of another player that waited for the beats of a
+player recorded again: record those two players together.
+
+Only whole players are recorded over. A player that the replay drives cannot also be recorded, since a replayed press
+and the DJ's look the same in its statuses.
 
 ## Expecting things of the device
 

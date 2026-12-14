@@ -21,7 +21,7 @@ from deckbench.protocols import prolink
 from _ports import fresh
 from deckbench.protocols.prolink import (MAGIC, Prolink, message, num,
                                          read_exact, read_message)
-from deckbench.scenario import Scenario, ScenarioError
+from deckbench.scenario import RECORD_MIX, Scenario, ScenarioError
 from deckbench.web import serve
 from test_prolink import collect, listen
 
@@ -357,6 +357,20 @@ class Faults(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(got["scenario"]["steps"], [])                        # no real player on this link
         self.assertFalse(self.api("api/mix", post=False)["recording"])
+
+    def test_a_take_is_recorded_over_from_the_page(self):
+        take = {"name": "take", "record_mix": RECORD_MIX, "steps": []}
+        code, got = self.post_json("api/mix/start", json.dumps({"over": {"name": "x", "steps": []}, "arm": [3]}))
+        self.assertEqual(code, 400)
+        self.assertIn("not made by Record Mix", got["error"])
+        self.assertEqual(self.post_json("api/mix/start", json.dumps({"over": take, "arm": []}))[0], 400)
+        code, state = self.post_json("api/mix/start", json.dumps({"over": take, "arm": [3]}))
+        self.assertEqual((code, state["recording"], state["over"], state["arm"]), (200, True, "take", [3]))
+        code, got = self.post_json("api/mix/stop", "")
+        self.assertEqual(code, 200)
+        self.assertEqual(got["scenario"]["name"], "Draft: take + player 3")
+        self.assertIn("player 3: not heard", got["scenario"]["problems"][0])
+        self.wait_for_scenario(3.0)
 
     def test_the_results_of_a_scenario_can_be_cleared_once_it_ends(self):
         self.post_json("api/scenario", json.dumps({"name": "long", "steps": [

@@ -65,10 +65,8 @@ master) as a scenario that replays it on them, and notes what they cannot be mad
   the master, and a recorded PLAY uses it
 - Leave the mixer out: its faders and EQs are not controlled from the network, so a replay sets the players and the
   mix is done by hand
-- Build a mix up in passes: arm one or more decks, and the replay drives the others while the armed ones are recorded.
-  Their old events give way to the new pass, the rest stay, and each pass is a new file. Whole decks only. Recording
-  over part of a deck that the replay also drives is left out, since a replayed press and the DJ's look the same in
-  the players' statuses
+- Record over part of a deck that the replay also drives. OVERDUB records whole decks only, since a replayed press
+  and the DJ's look the same in the players' statuses
 
 ## A stacked view for phones
 
