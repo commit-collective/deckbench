@@ -46,7 +46,8 @@ from .protocols.prolink import Prolink
 from .scenario import RECORD_MIX
 
 RUNNING = ("playing", "looping")
-HELD = ("cue playing", "cue scratching")
+HELD = ("cue playing",)     # held on CUE: it plays from its cue while held
+SCRATCH = "cue scratching"  # the jog touched in vinyl mode
 PADS = "ABCDEFGH"        # the hot cue pads' letters, 1 to 8
 SLOT_NAMES = {2: "sd", 3: "usb"}     # what a player can be told to load from: another player's (1 to 6) SD or USB
 JOINED = 1.5            # a player first heard this many seconds into a recording joined the link then
@@ -96,8 +97,8 @@ class MixRecorder:
             self._observe(number, name, st, now)
 
     def _observe(self, number, name, st, now):
-        if self.began is None or not number or st.get("state") == "loading":
-            return
+        if self.began is None or now < self.began or not number or st.get("state") == "loading":
+            return                                      # a status from before this recording began: not of it
         t = max(0.0, now - self.began)
         p = self.players.get(number)
         if p is None:
@@ -124,9 +125,9 @@ class MixRecorder:
         or not, at the pitch it plays (percent). Keeps where it stood still, and where it landed while it played."""
         with self.lock:
             p = self.players.get(number)
-            if self.began is None or p is None:
+            if self.began is None or p is None or now < self.began:
                 return
-            t = max(0.0, now - self.began)
+            t = now - self.began
             last = p.get("ms")
             if last is not None:
                 if abs(ms - last[0]) < STILL_MS:
@@ -241,7 +242,7 @@ class MixRecorder:
             if cue:
                 detail.update(press=cue["press"], cue_beat=cue["beat"], cue_ms=cue["ms"])
             elif (not played and not p.get("touched") and not detail.get("held") and p.get("parked") == place
-                  and place == (p.get("loaded") or 0)):
+                  and place == (p.get("loaded") or 0) and began_at(detail.get("began"), place)):
                 detail["from_load"] = True              # loaded and not moved: the replay loads it and plays there
             elif data and "cues" in data and self.reread is not None:
                 detail["asked"] = t
@@ -259,7 +260,7 @@ class MixRecorder:
         """A beat of player `number`, with its place in the bar, heard at `now`."""
         with self.lock:
             p = self.players.get(number)
-            if self.began is not None and p is not None:
+            if self.began is not None and p is not None and now >= self.began:
                 p["follower"].beat(now - self.began, bar)
 
     def _add_player(self, number, name, st, t):
@@ -347,6 +348,9 @@ class MixRecorder:
             p["load_ms"] = None
             if st["rbid"]:
                 add("load", rbid=st["rbid"], source=st["source"], slot=st["slot"], track_type=st.get("track_type"))
+                if st.get("state") in RUNNING or st.get("state") == SCRATCH:
+                    self._lost(t, number, "was playing as its track loaded, from a place the replay cannot tell: "
+                                          "load it stopped, then start it from a hot cue")
             else:
                 add("eject")
             self._roles(p, prev, st, add)       # a change said with the load is a change too
@@ -354,7 +358,15 @@ class MixRecorder:
         was, now = prev["state"], st["state"]
         if was in ("cued", "paused") and now not in RUNNING and place_of(prev) != place_of(st):
             p["touched"] = True                         # moved while stopped: no longer where it loaded
-        if was not in HELD and now in HELD:
+        if now == SCRATCH and was != SCRATCH:
+            if was in RUNNING:
+                self._lost(t, number, "scratched while playing, which the replay cannot do: keep the jog still "
+                                      "while it plays")
+            p["hold"] = None                            # a scratch while stopped only moves it: the next start says where
+            p["touched"] = True
+        elif now == SCRATCH:
+            pass
+        elif was not in HELD and now in HELD:
             still = p.get("still")              # a CDJ-3000 said exactly where it stood
             p["hold"] = (t, place_of(prev), still[0] if still is not None and still[1] >= prev_t - 0.3 else None)
         elif was in HELD and now not in HELD:
@@ -400,7 +412,7 @@ class MixRecorder:
                 add("cue")
             elif now == "paused":
                 add("pause")
-            elif now not in HELD:
+            elif now not in HELD and now != SCRATCH:
                 add("stopped", state=now)
         elif was == "paused" and now == "cued":
             add("cue")      # a cue set where it was moved to: it is still parked where it stood before the move
@@ -463,7 +475,7 @@ class MixRecorder:
             text = what and "%s: player %d: %s" % (clock(t), n, what)
             if text and all(text != known for _, known in problems):
                 problems.append((t, text))
-        stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(began if began else time.time()))
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(began if began else time.time()))
         scenario = build(players, events, name or "Mix recorded %s" % stamp, self.titles)
         if problems:
             scenario = dict(scenario, name="Draft: " + scenario["name"], draft=True,
@@ -506,6 +518,17 @@ def precise(players, events, analysis, every=None):
         if cue:
             d.update(press=cue["press"], cue_beat=cue["beat"], cue_ms=cue["ms"])
             d.pop("lost", None)
+
+
+def began_at(began, place):
+    """Whether a PLAY began at beat `place`, as far as where it began to play (`began`, [lo, hi] in beats) says."""
+    return began is None or began[0] - CUE_NEAR <= place <= began[1] + CUE_NEAR
+
+
+def loaded(st):
+    """What a player that loaded the track of `st` (a status, or a load event) says: its track ID alone is not one
+    track across two media."""
+    return {"source": st["source"], "slot": st["slot"], "rbid": st["rbid"]}
 
 
 def start_cue(data, buttons, stood, place, began=None):
@@ -682,12 +705,12 @@ def build(players, events, name, titles=None):
         if not loadable(st["source"], st["slot"]):
             note(0.5, "player %d: load %s by hand (from player %d, slot %d: the bench cannot load from there)"
                  % (n, track(st["rbid"], title), st["source"], st["slot"]))
-            setup.append({"at": 0.5, "do": "expect_player", "player": n, "match": {"rbid": st["rbid"]}, "within": 10,
+            setup.append({"at": 0.5, "do": "expect_player", "player": n, "match": loaded(st), "within": 10,
                           "required": True})
             continue
         setup.append(dict({"at": 0.5, "do": "player", "player": n, "load": st["rbid"], "source": st["source"],
                            "slot": slot_of(st["slot"])}, **({"title": title} if title else {})))
-        setup.append({"at": 0.5, "do": "expect_player", "player": n, "match": {"rbid": st["rbid"]}, "within": 10,
+        setup.append({"at": 0.5, "do": "expect_player", "player": n, "match": loaded(st), "within": 10,
                       "required": True})
     began = {n: p for n, p in sorted(players.items()) if p["first_t"] <= JOINED}
     for n, p in began.items():
@@ -769,7 +792,7 @@ def build(players, events, name, titles=None):
                 continue
             actions.append((at, dict({"do": "player", "player": n, "load": d["rbid"], "source": d["source"],
                                       "slot": slot_of(d["slot"])}, **({"title": title} if title else {})),
-                            {"rbid": d["rbid"]}, 10))
+                            loaded(d), 10))
         elif kind == "play":
             if d.get("already"):
                 note(at, "player %d was playing when the recording began: it starts from where it loads, not from "

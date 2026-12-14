@@ -84,8 +84,10 @@ Python.
 ## Recording a mix
 
 RECORD MIX, in the Scenario tab, records what the real players do until it is pressed again. The recording becomes a
-scenario that does it again on the same players: it is put in the editor and kept in this browser under its name. The
-bench's own decks and the device under test are left out.
+scenario that does it again on the same players: it is put in the editor and kept in this browser under its name. A
+take that would have the name of one already kept gets a number after it, so no take replaces another. If the browser
+cannot keep it, the page says so: download it from the editor. The bench's own decks and the device under test are
+left out.
 
 A replay begins with a setup. Each player is checked: on the link, the same model, stopped. Each loads the track it had
 when the recording began. The setup then presses MASTER and SYNC as they were, and checks them: a player that was not
@@ -131,8 +133,9 @@ What is pressed on one of these players itself is worked out from what its statu
   starts. A CDJ-3000 says its loop's length, short ones too. Half, double and RELOOP/EXIT follow, and PLAY resumes
   a paused loop. A loop that was left before it went round was not heard, and is left out.
 
-What cannot be told is a problem: a loop of a beat or less on the older players, a search while playing, a jump to a
-place that is no hot cue, scratching. A pitch fader move of 0.05 % or more on the tempo master, or on a player without SYNC, is a
+What cannot be told is a problem: a loop of a beat or less on the older players, a search or a scratch while playing,
+a jump to a place that is no hot cue, a track that loads while the player plays. A search or a scratch while the player
+is stopped only moves it: the next start then needs a hot cue. A pitch fader move of 0.05 % or more on the tempo master, or on a player without SYNC, is a
 problem too. A synced player that follows the master may change its tempo. When a player turns SYNC off or becomes the
 master, its fader from then on is the one checked. Ejects stay timed `log` steps and notes. Mixer faders and EQ are
 done by hand.

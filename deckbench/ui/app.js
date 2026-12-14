@@ -34,7 +34,7 @@ const SWITCHES = [["play", "PLAY"], ["cue", "CUE"], ["sync", "SYNC"], ["master",
 
 const store = {
   get(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : v; } catch (e) { return fallback; } },
-  set(key, value) { try { localStorage.setItem(key, value); } catch (e) { /* private window, or blocked: it works without */ } },
+  set(key, value) { try { localStorage.setItem(key, value); return true; } catch (e) { return false; /* private window, full, or blocked */ } },
 };
 
 /* Builds an element. Text goes in as text, never as HTML: a track's title is anyone's string. */
@@ -1184,7 +1184,7 @@ function download(name, text) {
 function savedScenarios(drafts) {
   try { return JSON.parse(store.get(drafts ? "deckbench.drafts" : "deckbench.scenarios", "{}")) || {}; } catch (e) { return {}; }
 }
-function keepSaved(drafts, all) { store.set(drafts ? "deckbench.drafts" : "deckbench.scenarios", JSON.stringify(all)); }
+function keepSaved(drafts, all) { return store.set(drafts ? "deckbench.drafts" : "deckbench.scenarios", JSON.stringify(all)); }
 /* the saved list's value: the name, or "draft:" and the name */
 function savedKey(value) { return value.startsWith("draft:") ? [true, value.slice(6)] : [false, value]; }
 
@@ -1360,15 +1360,17 @@ $("mixrec").addEventListener("click", async () => {
   const got = await act("api/mix/stop");
   showMix({recording: false, seconds: 0, players: [], events: 0});
   if (!got || !got.scenario) return;
-  const sc = got.scenario, text = JSON.stringify(sc, null, 1), drafts = !!sc.draft;
-  const all = savedScenarios(drafts);
+  const sc = got.scenario, drafts = !!sc.draft, all = savedScenarios(drafts);
+  for (let k = 2, base = sc.name; all[sc.name] !== undefined; k++) sc.name = base + " (" + k + ")";    /* never over another take */
+  const text = JSON.stringify(sc, null, 1);
   all[sc.name] = text;
-  keepSaved(drafts, all);
+  const kept = keepSaved(drafts, all);
   fillSaved();
   $("scsaved").value = (drafts ? "draft:" : "") + sc.name;
   $("scdelete").hidden = false;
   setScenario(text);
   showProblems(sc.problems || []);
+  if (!kept) return toast("This browser could not keep “" + sc.name + "”: it is in the editor, download it before you leave.");
   if (drafts) return toast("Kept as a draft, “" + sc.name + "”: " + sc.problems.length + " thing" + (sc.problems.length > 1 ? "s" : "") +
     " it cannot replay.");
   const notes = (sc.notes || []).length;

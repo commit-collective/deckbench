@@ -12,7 +12,7 @@ from deckbench.scenario import RECORD_MIX, Scenario, ScenarioError
 
 PITCH_NORMAL = 0x100000
 STATES = {"no track": 0, "loading": 2, "playing": 3, "looping": 4, "paused": 5, "cued": 6, "cue playing": 7,
-          "searching": 9}
+          "cue scratching": 8, "searching": 9}
 
 
 def template(number):
@@ -284,6 +284,81 @@ class Recording(unittest.TestCase):
             s.wait(1, one)
         scenario, _ = self.cued_then_played(cues=[], then=hold)
         self.assertDraft(scenario, "start from a hot cue")
+
+    def test_a_jump_from_where_it_loaded_is_not_a_start_there(self):
+        s = Session()
+        one = Player(2)
+        pads(s, one, [])
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+        s.hear(one)
+        s.wait(2, one)
+        one.state, one.beat = "playing", 65                         # a pad the bench had not read: it plays far on
+        s.wait(1, one)
+        self.assertDraft(s.recorder.stop(), "player 2: started at beat 1")
+
+    def test_a_track_that_loads_playing_is_a_draft(self):
+        s = Session()
+        one = Player(2)
+        pads(s, one, START)
+        s.hear(one)
+        s.wait(1, one)
+        one.track, one.state, one.beat = (2, 3, 99), "playing", 65
+        s.wait(1, one)
+        self.assertDraft(s.recorder.stop(), "player 2: was playing as its track loaded")
+
+    def scratched(self, cues, stood="cued"):
+        """Loaded and cued, the jog scratched while stopped, then played from where it loaded: the scenario."""
+        s = Session()
+        one = Player(2)
+        pads(s, one, cues)
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+        s.hear(one)
+        s.wait(2, one)
+        one.state = "cue scratching"
+        s.wait(1, one)
+        one.state = stood
+        s.wait(1, one)
+        one.state = "playing"
+        s.wait(1, one)
+        return s.recorder.stop()
+
+    def test_a_scratch_while_stopped_then_a_hot_cue_start_is_kept(self):
+        scenario = self.scratched(START)
+        Scenario(scenario)
+        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-1"])
+        self.assertFalse(any(x.get("hold") for x in scenario["steps"]))      # no CUE held
+
+    def test_a_scratch_while_stopped_then_a_start_on_no_hot_cue_is_a_draft(self):
+        scenario = self.scratched([])
+        self.assertDraft(scenario, "start from a hot cue")
+        self.assertFalse(any(x.get("hold") for x in scenario["steps"]))
+
+    def test_a_scratch_while_playing_is_a_draft(self):
+        s = Session()
+        one = Player(2)
+        pads(s, one, START)
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 1
+        s.hear(one)
+        s.wait(1, one)
+        one.state = "playing"
+        s.wait(2, one)
+        one.state = "cue scratching"
+        s.wait(1, one)
+        one.state = "paused"
+        s.wait(1, one)
+        scenario = s.recorder.stop()
+        self.assertDraft(scenario, "player 2: scratched while playing")
+        self.assertFalse(any(x.get("hold") for x in scenario["steps"]))
+
+    def test_a_status_from_before_the_recording_is_left_out(self):
+        s = Session()
+        one = Player(2)
+        one.track, one.state, one.beat = (2, 3, 99), "playing", 40
+        s.now -= 0.5                                                # heard before the recording began
+        s.hear(one)
+        s.recorder.position(2, 1000, 0.0, s.now)
+        s.recorder.beat(2, 1, s.now)
+        self.assertEqual(s.recorder.snapshot()["players"], [])
 
     def moved_on(s, one):
         one.beat = 97
@@ -1092,7 +1167,7 @@ class Limits(unittest.TestCase):
         notes = " / ".join(scenario["notes"])
         self.assertIn("load track 3001 by hand", notes)
         self.assertIn("load track 3002 by hand", notes)
-        check = next(x for x in scenario["steps"] if x["do"] == "expect_player" and x["match"] == {"rbid": 3001})
+        check = next(x for x in scenario["steps"] if x["do"] == "expect_player" and x["match"] == {"source": 17, "slot": 4, "rbid": 3001})
         self.assertTrue(check["required"])                           # the setup waits for it, by hand
 
     def test_a_setup_that_is_not_right_ends_the_replay(self):
