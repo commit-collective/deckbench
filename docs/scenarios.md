@@ -131,15 +131,16 @@ What is pressed on one of these players itself is worked out from what its statu
   starts. A CDJ-3000 says its loop's length, short ones too. Half, double and RELOOP/EXIT follow, and PLAY resumes
   a paused loop. A loop that was left before it went round was not heard, and is left out.
 
-What cannot be told is a problem: a loop of a beat or less on the older players, a search, a jump to a place that is
-no hot cue, scratching. A pitch fader move of 0.05 % or more on the tempo master, or on a player without SYNC, is a
+What cannot be told is a problem: a loop of a beat or less on the older players, a search while playing, a jump to a
+place that is no hot cue, scratching. A pitch fader move of 0.05 % or more on the tempo master, or on a player without SYNC, is a
 problem too. A synced player that follows the master may change its tempo. When a player turns SYNC off or becomes the
 master, its fader from then on is the one checked. Ejects stay timed `log` steps and notes. Mixer faders and EQ are
 done by hand.
 
 Start every track from a hot cue. Recording presses nothing on the players. To start a track somewhere, stop the
 player there, press an empty hot cue pad to set a hot cue, then start the track with that pad. The replay loads the
-track and presses that hot cue for the PLAY. Before that press it reads the pad again, right before the button goes
+track and presses that hot cue for the PLAY. On the CUE point, the press that sets the pad also starts the track, as
+CDJs do: that counts as a start from that pad. Before that press it reads the pad again, right before the button goes
 down: if the pad no longer holds that cue, of that type and at that place, the replay ends there with a message, and
 it never sets a cue. The read and the press are two messages to the player, so this holds only while nobody edits that
 player's pads or loads a track on it during the replay. The hot cues stay on the player, so the scenario replays as

@@ -408,7 +408,7 @@ class MixRecorder:
             park(p, place_of(st), prev_t)
         if now == "searching" and was != "searching":
             p["touched"] = True
-            add("search")
+            add("search", playing=was in RUNNING)       # stopped, the next start is judged as after a jog
         if was in RUNNING and now in RUNNING:
             p["follower"].follow(prev, st, t, prev_t)
         elif now not in RUNNING:
@@ -589,8 +589,8 @@ def problem_of(kind, d, p, first_cues, final=True):
     if kind == "load" and not loadable(d["source"], d["slot"]):
         return ("loaded a track from player %d, slot %d, which the bench cannot load: load from a player's USB or SD"
                 % (d["source"], d["slot"]))
-    if kind == "search":
-        return "searched in its track: move with a hot cue or a beat jump"
+    if kind == "search" and d.get("playing"):
+        return "searched in its track while playing: move with a hot cue or a beat jump"
     if kind in ("play", "pause", "cue", "cue_hold") and how != "buttons":
         if how == "fader" and kind == "pause":
             return "paused, which fader start cannot do: stop it with CUE"

@@ -290,8 +290,13 @@ def main(argv=None):
                    target=a.target or ("DJS-" if any(spec.split(":")[0] in ("djs1000-emulator", "djs1000-emu") for _, spec in adapters) else None))
     link.tracks_dir = a.tracks_dir                          # a real track's audio is kept with the files sent from the page
     if a.capture:
+        folder = os.path.dirname(os.path.abspath(a.capture))
+        if not os.path.isdir(folder):
+            ap.error("--capture: the folder %s does not exist" % folder)
         try:
             link.monitor.record(a.capture)
+        except FileExistsError:
+            ap.error("--capture: %s already exists, give a new file" % a.capture)
         except OSError as error:
             ap.error("--capture: %s" % error)
     if a.observe:

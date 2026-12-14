@@ -493,7 +493,19 @@ class Recording(unittest.TestCase):
         self.assertTrue(s.recorder.snapshot()["problems"])          # said at once
         one.state = "playing"
         s.wait(1, one)
-        self.assertDraft(s.recorder.stop(), "player 2: searched in its track: move with a hot cue or a beat jump")
+        self.assertDraft(s.recorder.stop(), "player 2: searched in its track while playing: move with a hot cue or a "
+                                            "beat jump")
+
+    def test_a_search_while_stopped_then_a_hot_cue_start_is_kept(self):
+        def search(s, one):
+            one.state = "searching"
+            s.wait(0.4, one)
+            one.state = "cued"
+            s.wait(1, one)
+        here = round(65 * 60000 / 128)
+        scenario, _ = self.cued_then_played(cues=[{"slot": 3, "ms": here, "loop": False}], then=search)
+        Scenario(scenario)
+        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-3"])
 
     def test_a_player_playing_when_the_recording_begins_is_a_draft(self):
         s = Session()
