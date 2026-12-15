@@ -9,7 +9,8 @@ outside it is a move: the place before and the place after are both followed for
   the cue lands on the same place whenever it is pressed, a beat jump only if the player is where it was.
 - Elsewhere, a whole number of beats that a beat jump has is a beat jump.
 - In a loop, each move back by the same number of beats is the loop going round: its length and its start. It is made
-  again with the beat loop of that length, pressed where the loop starts, so a loop set by hand comes out the same.
+  again with the beat loop of that length, pressed where the loop starts. One that began with a jump back was set
+  with IN and OUT, and is made again with them: OUT alone when it went back to the cue the player started from.
   A CDJ-3000 says its loop's length. Elsewhere a loop of a beat or less cannot be told, and one that was left
   before it went round was not heard.
 
@@ -27,6 +28,7 @@ BEFORE = 0.3            # seconds a press is put before the loop's end that it m
 HEARD = 16              # beats of a loop kept, to tell a short one
 CUE_NEAR = 0.3          # beats a landing can be from its hot cue
 CUE_MS = 40             # milliseconds a place can be from its hot cue, where a CDJ-3000 says it exactly
+OUT_JUMP = 0.45         # seconds after a loop began that its jump back makes it one set with OUT
 LATE_START = 0.45       # seconds a player's first statuses after PLAY may still say where it stood
 
 
@@ -132,6 +134,7 @@ class Follower:
         self.rate = 0.0
         self.press = (None, -10.0)      # the last press the bench sent, and when
         self.starting = None            # (play detail, status before, status of) a start that said where it stood
+        self.cue = None                 # the place it last started from its cue: what OUT takes as the loop's start
 
     def reset(self, t=0.0, keep_loop=False):
         """Not playing on (stopped, another track, no beat count): what was being worked out is taken as it is."""
@@ -199,6 +202,7 @@ class Follower:
         resumed = (self.loop is not None and prev["state"] == "paused" and st["state"] == "looping"
                    and not moved and prev.get("loop_ms") == st.get("loop_ms"))
         self.reset(t, keep_loop=resumed)
+        self.cue = was - 0.5 if was is not None and prev.get("state") == "cued" and not moved else None
         if not beat or not bpm:
             return
         self.place, self.rate = Place(beat, t), bpm / 60.0
@@ -217,6 +221,8 @@ class Follower:
     def follow(self, prev, st, t, prev_t):
         """Two statuses in a row of the same track, both playing."""
         beat, bpm = st.get("track_beat"), st.get("bpm")
+        if bpm and not beat and self.place is not None:
+            return                      # a status with no beat, as before the first: its place moves on
         if not beat or not bpm:
             self.reset(t)
             return
@@ -313,7 +319,9 @@ class Follower:
             return
         loop, ended = m["loop"], m.get("ended")
         start = m["old"].mid - (new.t - m["t"]) * self.rate         # where it would have been at m["t"]
-        if loop and m["entry"]:
+        # a loop that went back as it began, or a status after (its statuses may say the loop before the jump)
+        if loop and (m["entry"] or d < 0 and loop["round_t"] is None and loop["length"] is None and not loop["again"]
+                     and m["t"] - loop["t"] <= OUT_JUMP):
             self.since = m["t"]
             self.enter_loop(loop, d, lo, hi, m)
             return
@@ -352,7 +360,8 @@ class Follower:
         n = round(place)
         if abs(place - n) > 0.12 or self.offset is None:
             return {}
-        return {"beat": (n + self.offset) % 4 + 1}         # beats are counted from 1 in a status, from 0 here
+        # beats are counted from 1 in a status, from 0 here. `beat_s`: a beat's length, for a press sent before it
+        return {"beat": (n + self.offset) % 4 + 1, "beat_s": round(1.0 / self.rate, 3)}
 
     # -- loops --
     def begin_loop(self, t):
@@ -381,11 +390,10 @@ class Follower:
             detail.update(press="reloop-exit", at=m["t"])
             (loop["start"], loop["length"]), loop["again"] = self.saved, True
         else:
-            size = min(LOOPS, key=lambda s: abs(s + d))
+            size = round(-d)
             if size >= 2 and abs(size + d) < 0.5:
-                loop["length"], loop["start"], loop["round_t"] = size, whole(lo, hi), m["t"]
-                # made when it was at the start, a length before it came back to it
-                self.place_press(loop, m["new"].t - (m["new"].mid - loop["start"] + size) / self.rate)
+                loop["length"], loop["start"], loop["round_t"] = float(size), whole(lo, hi), m["t"]
+                self.set_by_hand(loop, m["new"].t - (m["new"].mid - loop["start"]) / self.rate)
 
     @staticmethod
     def same_length(loop, d, room):
@@ -448,6 +456,18 @@ class Follower:
         elif not loop["detail"].get("press"):
             self.place_press(loop, loop["t"] - (loop["place"] - loop["start"]) / self.rate)
 
+    def set_by_hand(self, loop, out):
+        """A loop set with IN and OUT: OUT when it came back to its start, IN when it was there a length before. OUT
+        alone when its start is the cue it started from, which the player takes as the loop's start."""
+        if "loop-out" not in self.buttons:
+            return
+        at_in = out - loop["length"] / self.rate
+        if self.cue is None or abs(loop["start"] - self.cue) > 0.75:
+            if "loop-in" not in self.buttons or at_in < loop["since"] - 0.5:
+                return
+            loop["in"] = self.add(at_in, "loop_in", press="loop-in", at=at_in, **self.beat_of(loop["start"]))
+        loop["detail"].update(press="loop-out", at=out, **self.beat_of(loop["start"] + loop["length"]))
+
     def place_press(self, loop, at):
         press = "beat-loop-%g" % loop["length"]
         if press in self.buttons and at >= loop["since"] - 0.5:
@@ -465,6 +485,7 @@ class Follower:
             self.place = None           # going round inside a beat, its place was not followed
         if loop["length"] == 2 and not loop["said"] and not loop["again"] and short(loop["heard"], self.rate):
             detail.pop("press", None)
+            loop.get("in", {}).pop("press", None)
             loop["start"] = loop["length"] = self.place = None
         if loop["start"] is not None and loop["length"]:
             self.saved = (loop["start"], loop["length"])

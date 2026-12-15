@@ -1116,6 +1116,18 @@ class Pitch(unittest.TestCase):
                 self.assertTrue(check.get("required"))
                 self.assertEqual(check["match"]["pitch"], {"min": round(pitch - 0.05, 2), "max": round(pitch + 0.05, 2)})
 
+    def test_a_master_given_by_one_that_stopped_is_looked_for_not_pressed(self):
+        def pauses(one, two):
+            one.state, one.master, two.master = "paused", False, True
+        live, scenario = Pitch.take(self, pauses)
+        self.assertEqual(live, [])
+        self.assertNotIn("draft", scenario)
+        self.assertFalse([x for x in scenario["steps"] if x.get("press") == "master" and x["player"] == 2])
+        check = [x for x in scenario["steps"] if x["do"] == "expect_player" and x["player"] == 2
+                 and x["match"] == {"master": True}]
+        self.assertEqual(len(check), 1)
+        self.assertFalse(check[0].get("required"))
+
     def test_pitch_moves_are_counted_in_hundredths(self):
         from deckbench.mixrecord import pitch_moved
         self.assertTrue(pitch_moved(1.10, 1.15))

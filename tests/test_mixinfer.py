@@ -286,6 +286,38 @@ class Loops(unittest.TestCase):
                     self.assertAlmostEqual(d.steps[1]["at"], 12 + left - 0.1, delta=0.45)
                     self.assertEqual(d.notes, [])
 
+    def test_out_alone_loops_back_to_the_cue_it_started_from(self):
+        for seed in SEEDS:
+            with self.subTest(seed=seed):
+                d = Deck(seed).play(0)
+                d.run((16 - d.pos) / RATE)
+                out = d.s.now - 100.0
+                d.set_loop(16, 0)
+                d.pos = 0.0
+                d.run(5)
+                d.stop()
+                self.assertEqual([s["press"] for s in d.steps], ["loop-out"])
+                self.assertEqual(d.steps[0]["on_beat"]["beat"], 1)
+                self.assertAlmostEqual(d.steps[0]["at"], 12 + out - 0.75, delta=0.3)
+                self.assertEqual(d.problems, [])
+
+    def test_a_status_without_its_beat_in_a_loop_is_no_new_loop(self):
+        for seed in SEEDS:
+            with self.subTest(seed=seed):
+                d = Deck(seed).play(0)
+                d.to_beat()
+                d.set_loop(4)
+                d.run(5)
+                hear, gap = d.s.hear, [True]
+
+                def without_beat(*players):
+                    if gap.pop() if gap else False:
+                        d.p.beat = 0
+                    hear(*players)
+                d.s.hear = without_beat
+                d.run(5)
+                self.assertEqual(d.stop(), ["beat-loop-4"])
+
     def test_a_loop_set_by_hand_starts_where_IN_was(self):
         for seed in SEEDS:
             with self.subTest(seed=seed):
@@ -297,8 +329,9 @@ class Loops(unittest.TestCase):
                 d.pos = float(start)
                 d.run(5)
                 d.stop()
-                self.assertEqual(d.steps[0]["press"], "beat-loop-4")
+                self.assertEqual([s["press"] for s in d.steps], ["loop-in", "loop-out"])
                 self.assertAlmostEqual(d.steps[0]["at"], 12 + pressed - 0.75, delta=0.3)
+                self.assertAlmostEqual(d.steps[1]["at"], d.steps[0]["at"] + 4 / RATE, delta=0.3)
 
     def test_halved_and_doubled(self):
         for seed in SEEDS:

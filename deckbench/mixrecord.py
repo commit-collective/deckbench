@@ -427,10 +427,16 @@ class MixRecorder:
             p["follower"].reset(t, keep_loop=now == "paused" and was in ("looping", "paused"))
         if bool(st.get("on_air")) != bool(prev.get("on_air")):      # set by a mixer on the link: none, no change
             add("on_air" if st.get("on_air") else "off_air")
-        self._roles(p, prev, st, add)
+        if st["master"]:
+            p["master_t"] = t
+        # the master stopped and the player gave the role to this one: none was pressed
+        handed = st["master"] and not prev["master"] and any(
+            q is not p and t - q.get("master_t", -10.0) < 1.5 and (q.get("last") or {}).get("state") not in RUNNING
+            for q in self.players.values())
+        self._roles(p, prev, st, add, handed)
 
     @staticmethod
-    def _roles(p, prev, st, add):
+    def _roles(p, prev, st, add, handed=False):
         """SYNC, MASTER and the pitch fader. A synced player that follows another may change its tempo. The fader of
         the tempo master, or of a player without sync, is a problem when it moves. When a player starts or stops
         following, its pitch then is where it is compared from."""
@@ -438,7 +444,9 @@ class MixRecorder:
             add("sync_on")
         elif prev["sync"] and not st["sync"]:           # its fader sets its tempo from now: the replay checks it
             add("sync_off", **({} if st.get("pitch") is None else {"pitch": round(st["pitch"], 2)}))
-        if st["master"] and not prev["master"]:         # its fader sets the tempo from now: the replay checks it
+        if handed:
+            add("master", handed=True)
+        elif st["master"] and not prev["master"]:       # its fader sets the tempo from now: the replay checks it
             add("master", **({} if st.get("pitch") is None else {"pitch": round(st["pitch"], 2)}))
         pitch, follows = st.get("pitch"), st["sync"] and not st["master"]
         if follows or follows != (prev["sync"] and not prev["master"]):
@@ -653,7 +661,7 @@ def problem_of(kind, d, p, first_cues, final=True):
         return ("jumped from beat %d to %d in a way Deckbench cannot tell: move with a hot cue or a beat jump"
                 % (d["from"], d["to"]))
     if kind == "loop" and not press and not d.get("unheard") and not d.get("by_start"):
-        return "set a loop Deckbench cannot tell: use a beat loop of 2 to 32 beats"
+        return "set a loop Deckbench cannot tell: use a beat loop, or IN and OUT on whole beats"
     if kind == "loop_end" and not press and not d.get("unheard") and not d.get("by_jump"):
         return "left its loop in a way Deckbench cannot tell: use RELOOP/EXIT"
     if kind == "loop_resize" and not (press and d["of"].get("press")):
@@ -771,7 +779,7 @@ def build(players, events, name, titles=None):
                           "within": 0.2, "required": True})
             actions.append((at, guarded({"do": "player", "player": n, "press": d["press"], "send_at": send_at}, d),
                             d.get("result"), 1))
-        elif d.get("press") and (kind in ("jump", "loop", "loop_end")
+        elif d.get("press") and (kind in ("jump", "loop", "loop_end", "loop_in")
                                  or kind == "loop_resize" and d["of"].get("press")):
             at_, step, confirm, within = inferred(max(0.0, round(lead + d.get("at", t), 2)), n, kind, d,
                                                   players[n]["model"])
@@ -811,6 +819,8 @@ def build(players, events, name, titles=None):
         elif kind == "sync_off":                # its fader where it was then: set by hand, checked here
             actions.append((at, {"do": "player", "player": n, "press": "sync-off"},
                             dict({"sync": False}, **({"pitch": pitch_range(d["pitch"])} if "pitch" in d else {})), 2))
+        elif kind == "master" and d.get("handed"):     # the player gives it: looked for, not pressed or required
+            steps.append({"at": at, "do": "expect_player", "player": n, "match": {"master": True}, "within": 1})
         elif kind == "master":                  # its fader where it was then: set by hand, checked here
             actions.append((at, {"do": "player", "player": n, "press": "master"},
                             dict({"master": True}, **({"pitch": pitch_range(d["pitch"])} if "pitch" in d else {})), 2))
@@ -882,10 +892,11 @@ def inferred(at, n, kind, d, model):
     settle = player_transport.SETTLE
     step = {"do": "player", "player": n, "press": d["press"], "only_if": match, "inferred": True,
             "send_at": round(max(0.0, at - settle), 2)}
-    if d.get("beat"):       # on the player's own beat, as the press was, waited for from about a beat before
-        step["on_beat"] = {"player": n, "beat": d["beat"], "early": round(settle * 1000)}
+    if d.get("beat"):       # on the player's own beat, as the press was, waited for from half a second before
+        # sent a quarter beat early: a player that quantizes does it on the beat, as it did the DJ's press
+        step["on_beat"] = {"player": n, "beat": d["beat"], "early": round((settle + d.get("beat_s", 0) / 4) * 1000)}
         step["send_at"] = round(max(0.0, at - settle - 0.5), 2)
-    confirm = cue_landing(d) if kind == "jump" else {"loop": kind != "loop_end"}
+    confirm = cue_landing(d) if kind == "jump" else None if kind == "loop_in" else {"loop": kind != "loop_end"}
     return at, step, confirm or None, 1
 
 

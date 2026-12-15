@@ -101,7 +101,8 @@ then an `expect_player` that checks it, at their seconds after the start of the 
   loaded by the bench: the setup waits for one loaded when the recording began, and one loaded later is a problem
 - PLAY, a pause, CUE pressed or held. A model that takes no button presses but has fader start (an older CDJ) gets
   its START and STOP instead. A pause or CUE held on it, and any of these on a model with neither, is a problem
-- SYNC on or off, MASTER taken
+- SYNC on or off, MASTER taken. A player that becomes the master by itself, because the master stopped, is only
+  checked: its MASTER is not pressed
 
 A PLAY pressed while another player was the tempo master and playing keeps its place on the master's beat: it becomes
 a step `on_beat` that beat of the master's bar, sent half a bar before its time but not before the step recorded
@@ -132,6 +133,9 @@ What is pressed on one of these players itself is worked out from what its statu
 - A loop of 2 to 32 beats is known once it has gone round, and is made again with the beat loop of that length where it
   starts. A CDJ-3000 says its loop's length, short ones too. Half, double and RELOOP/EXIT follow, and PLAY resumes
   a paused loop. A loop that was left before it went round was not heard, and is left out.
+- A loop of 2 beats or more set with IN and OUT, on whole beats, is made again with IN and OUT at the same beats.
+  When it goes back to the cue the player started from, it is made with OUT alone, as the DJ did.
+- A press done on a beat is sent a quarter of a beat early, so that a player with Quantize on does it on that beat.
 
 What cannot be told is a problem: a loop of a beat or less on the older players, a search or a scratch while playing,
 a jump to a place that is no hot cue, a track that loads while the player plays. A search or a scratch while the player
