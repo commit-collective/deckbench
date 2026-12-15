@@ -698,6 +698,8 @@ class Prolink(Protocol):
         self.source_network = None
         self.held = {}                      # player address: a CUE held down, or on its way (hold_player_cue)
         self.held_lock = threading.Lock()
+        self.guard_reads = {}               # (number, button, guard): when a guard_check read that pad and it held
+        self.downs = {}                     # player number: when the bench's last button press on it went down
         self.runtime = NetworkRuntime()
         self.observer = bool(observer)
         self.observer_auto = bool(observer_auto)    # the observer's number is chosen (announced_number), not given
@@ -2028,9 +2030,12 @@ class Prolink(Protocol):
             with share(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) as sock:
                 sock.bind((sender.address, self.ports.beat))
                 mix = self.monitor.mix
-                on_press = None
-                if mix is not None and button in transport.EXTRA_COMMANDS and not device["unit"]:
-                    on_press = lambda at: mix.command(device, button, at)
+                told = mix is not None and button in transport.EXTRA_COMMANDS and not device["unit"]
+
+                def on_press(at):
+                    self.downs[device["number"]] = at
+                    if told:
+                        mix.command(device, button, at)
                 transport.press(lambda data: sender.send(sock, data, (device["ip"], self.ports.beat)), button,
                                 self.runtime.stopping.wait, self.button_slot(device), on_press=on_press, check=check)
         except transport.Refused as refused:
@@ -2245,10 +2250,19 @@ class Prolink(Protocol):
         return True, "sent to player %d (not confirmed: expect_player checks what it does)" % number
 
     CLEAR_WAIT = 2.0        # seconds a deleted pad has to show empty in a fresh cue list
+    GUARD_FRESH = 5.0       # seconds a guard_check's read of a pad stands for the press that follows it
+
+    def button_down(self, number):
+        """When (time.time()) the bench's last button press on player `number` went down, or None."""
+        return self.downs.get(number)
+
+    @staticmethod
+    def guard_key(number, button, guard):
+        return number, button, json.dumps(guard, sort_keys=True)
 
     def guard_check(self, params):
         """A guarded `player` step's cue list, read before the step waits for its beat (see `guarded`), so that a
-        replay that cannot go ends early: (ok, why). Its press reads the pad again right before the button goes down."""
+        replay that cannot go ends early: (ok, why). That read of a recall stands for its press for GUARD_FRESH seconds."""
         try:
             number = int(params["player"])
         except (KeyError, TypeError, ValueError):
@@ -2256,21 +2270,35 @@ class Prolink(Protocol):
         device = next((d for d in self.control_devices() if d["online"] and d["number"] == number), None)
         if device is None:
             return False, "no player %d on the link" % number
-        return self.guarded(device, str(params.get("press")), params.get("guard"))
+        asked = time.monotonic()
+        ok, why = self.guarded(device, str(params.get("press")), params.get("guard"))
+        if ok and str(params.get("press")) in transport.HOT_CUES:
+            self.guard_reads[self.guard_key(number, str(params.get("press")), params.get("guard"))] = asked
+        return ok, why
 
     def guarded_press(self, device, button, guard, api):
         """A hot cue press with a `guard`, checked whole right before the button goes down, after the connect's wait:
         the track and transport from the latest status, the pad from a cue list read then, and the track and
         transport once more from the status after that read. A track loaded in the moment between that last check
         and the button can still take the press. A delete is said done only once a fresh cue list shows the pad empty.
+        A recall that guard_check read the pad for checks only the track and transport right before the button, so
+        that it goes down on time: that read stands for the pad, once, and for GUARD_FRESH seconds. Read longer ago,
+        the press is refused.
         (ok, message)."""
         number = device["number"]
         seen = {}
+        read = self.guard_reads.pop(self.guard_key(number, button, guard), None)
 
         def check():
             def latest():
                 return next((d for d in self.control_devices() if d["online"] and d["number"] == number), None)
             seen["device"] = latest()
+            if read is not None:
+                if time.monotonic() - read > self.GUARD_FRESH:
+                    return "the hot cues of player %d were read %.1f s before the press, more than %g s: pad %s " \
+                           "left as it is" % (number, time.monotonic() - read, self.GUARD_FRESH, guard.get("pad"))
+                ok, why = self.guard_holds(seen["device"], guard)
+                return None if ok else why
             ok, why = self.guarded(seen["device"], button, guard)
             if ok:                                      # the read took a while: the track and transport as they are now
                 ok, why = self.guard_holds(latest(), guard)
@@ -2491,6 +2519,15 @@ class Prolink(Protocol):
         if device is None:
             return {}
         return dict(device["status"] or {}, online=device["online"], model=device["model"])
+
+    def player_clock(self, number):
+        """A real player's counted beats (see monitor.count_beat): {"t", "pos", "bpm", "pass", "master", "passes"},
+        `passes` its passes as [pass, first pos, last pos]. None if it sent no beat that could be placed."""
+        with self.monitor.lock:
+            for d in self.monitor.devices.values():
+                if not d["ours"] and d["kind"] == "player" and d["number"] == number and d.get("clock"):
+                    return dict(d["clock"], passes=[list(p) for p in d.get("passes") or ()])
+        return None
 
     def action(self, name, params):
         if name == "mixer":

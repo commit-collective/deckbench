@@ -150,6 +150,24 @@ class World:
                 return state
         return {}
 
+    def player_clock(self, number):
+        """A real player's counted beats (see Prolink.player_clock), or None."""
+        for protocol in self.protocols:
+            read = getattr(protocol, "player_clock", None)
+            clock = read(number) if read else None
+            if clock:
+                return clock
+        return None
+
+    def button_down(self, number):
+        """When (time.time()) the bench's last button press on real player `number` went down, or None."""
+        for protocol in self.protocols:
+            read = getattr(protocol, "button_down", None)
+            at = read(number) if read else None
+            if at is not None:
+                return at
+        return None
+
     def check_steps(self, steps):
         """What a scenario's steps need of the real players, checked now: [(ok, what)]. Empty if it uses none."""
         items = []

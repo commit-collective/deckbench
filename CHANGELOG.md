@@ -44,7 +44,7 @@ player's track title is read even when every player number from 1 to 4 is taken.
   it recorded, and never sets one. Leave a player's pads and track alone while a replay runs on it.
 - A PLAY from one of the DJ's hot cues is replayed as that hot cue. A CDJ-3000's place is matched to it within 40 ms.
 - `only_if` makes a `player` step depend on the player's state.
-- `guard` makes a hot cue press depend on what that pad holds on the player, read again right before the press.
+- `guard` makes a hot cue press depend on what that pad holds on the player, read shortly before the press.
 - `on_beat` makes a step wait for a beat of a deck, a player or the tempo master.
 - An expectation or player action marked `required` ends the scenario if it fails.
 - `phase_to` in an expectation says how far a player's beats are from another's.

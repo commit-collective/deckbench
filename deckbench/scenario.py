@@ -54,7 +54,6 @@ If that one is not playing, the step is done at once and says so.
 
 An `expect_player` that holds can then measure how far that player's beats are from another's: `phase_to` is
 {"player": n} or {"master": true}. Its message says it in milliseconds, after the player's next beat (2.5 s at most).
-A recorded mix puts it after each PLAY done on a beat, to see how close the replay came.
 
 A `player` step can have `only_if`, a match against that player (as in `expect_player`): when it does not hold, the step
 is not done and fails, and the scenario goes on.
@@ -63,12 +62,21 @@ A hot cue press (`hot-cue-N`, `hot-cue-delete-N`) can have a `guard`, what that 
 {"source", "slot", "rbid", "pad"}, `ms` (the hot cue's place, to 1 ms), `loop` (whether it is a loop) and `stopped`
 (true: the player is not playing), and nothing else: a scenario with another key in a guard is refused. The pad must
 hold a hot cue. The pad is the button's. The bench reads
-the pad's cue list when the step's time comes, before it waits for its beat, and checks it all again, the pad read anew,
-right before the button goes down. A guarded delete is done only once a cue list read after it shows the pad empty. A
+the pad's cue list when the step's time comes, before it waits for its beat, and checks it all again right before the
+button goes down. For a recall, that read stands for the pad once and for 5 seconds, and only the track and transport
+are checked again: a read older than that refuses the press. A guarded delete is done only once a cue list read after it shows the pad empty. A
 guard that does not hold fails the step, and a `required` one ends the scenario.
 
 A scenario Record Mix made says `record_mix`, the version of what it made (RECORD_MIX). One from another version is
 not run, and neither is a clear an older version made: record the take again.
+
+A recorded mix has a `performance`, the `at` where its setup ends. The steps before it are done one after the other.
+From it on, each player's steps are done in turn and the players side by side (see mixreplay). A press there can have a
+`mark`, its place in the music: {"player", "pass", "track_beat", "offset_ms"}, the button down `offset_ms` from beat
+`track_beat` (from 1) of pass `pass` (from 1) of that player in the performance. A step without one is done at its `at`.
+A press can have an `expect` {"match", "within", "phase_to", "required"}, an `expect_player` on the pressed player,
+checked while the next steps go on. `passes` is {player: [[pass, first beat, beats or null, began at], ...]}, each
+player's passes as recorded, checked at the end. A pass still playing at the end of the recording has null beats.
 
 Any step can have `when`, a match against the device under test (as in `expect_unit`): the step is done only if it holds
 at that moment, so a scenario can bring a device that keeps its state to where it starts: {"do": "unit", "press": "sync",
@@ -94,7 +102,7 @@ ACTIONS = DECK_ACTIONS + ("loss", "log", "expect", "expect_unit", "expect_deck",
 REQUIRES = ("unit", "adapter")
 GUARD_NEEDS = {"source", "slot", "rbid", "pad"}
 GUARD_KEYS = GUARD_NEEDS | {"ms", "loop", "stopped"}     # a guard with another key is refused, never half checked
-RECORD_MIX = 4                  # what Record Mix makes now: a scenario of another version is not run
+RECORD_MIX = 5                  # what Record Mix makes now: a scenario of another version is not run
 
 
 class ScenarioError(ValueError):
@@ -119,6 +127,17 @@ class Scenario:
         self.steps = sorted((dict(s) for s in data.get("steps", [])), key=lambda s: float(s.get("at", 0)))
         for step in self.steps:
             self.check(step)
+        self.performance, self.passes = data.get("performance"), data.get("passes") or {}
+        try:
+            if self.performance is not None:
+                number(self.performance, 0, 86400)
+        except ValueError as error:
+            raise ScenarioError("performance: %s" % error) from error
+        if self.performance is None and any("mark" in s or "expect" in s for s in self.steps):
+            raise ScenarioError("%s: a step with a mark or an expect needs the scenario's performance" % self.name)
+        if not isinstance(self.passes, dict) or not all(isinstance(rows, list) and all(
+                isinstance(row, list) and len(row) == 4 for row in rows) for rows in self.passes.values()):
+            raise ScenarioError("%s: passes are, by player, [pass, first beat, beats, at] rows" % self.name)
 
     @staticmethod
     def recorded(data):
@@ -177,6 +196,22 @@ class Scenario:
             raise ScenarioError("step %r: only an expectation or player action can be required" % (step,))
         if do == "player" and ("press" in step) == ("load" in step):
             raise ScenarioError("step %r: player needs press or load" % (step,))
+        mark = step.get("mark")
+        if mark is not None:
+            whole = lambda key, least: isinstance(mark.get(key), int) and not isinstance(mark[key], bool) \
+                and mark[key] >= least
+            if (do != "player" or "press" not in step or not isinstance(mark, dict)
+                    or set(mark) != {"player", "pass", "track_beat", "offset_ms"} or not whole("player", 1)
+                    or not whole("pass", 1) or not whole("track_beat", 1)
+                    or not isinstance(mark["offset_ms"], (int, float)) or abs(mark["offset_ms"]) > 10000):
+                raise ScenarioError("step %r: mark is {player, pass, track_beat, offset_ms}, on a player's press"
+                                    % (step,))
+        expect = step.get("expect")
+        if expect is not None:
+            if do != "player" or not isinstance(expect, dict) or not isinstance(expect.get("match"), dict):
+                raise ScenarioError("step %r: expect is {match, within}, what the player does after a player step"
+                                    % (step,))
+            Scenario.check(dict(expect, at=step.get("at", 0), do="expect_player", player=step.get("player")))
 
     def run(self, world, clock=time.time, sleep=time.sleep, log=None, on_step=None, cancel=None):
         """Runs the steps against the World, at their times (`clock` and `sleep` can be replaced to test). The results.
@@ -187,16 +222,32 @@ class Scenario:
             return results
         begin = clock()
         first_event = len(world.events.items)
+        lock = threading.Lock()
 
         def report(step, ok, message):
             if not ok and step.get("required"):
                 message += " (required: the scenario ends here)"
-            results.append((step, ok, message))
-            if on_step:
-                on_step(step, ok, message)
-            if log:
-                log("%6.2f s  %s: %s%s" % (clock() - begin, step["do"], message or "ok", "" if ok else "  FAILED"))
+            with lock:
+                results.append((step, ok, message))
+                if on_step:
+                    on_step(step, ok, message)
+                if log:
+                    log("%6.2f s  %s: %s%s" % (clock() - begin, step["do"], message or "ok", "" if ok else "  FAILED"))
 
+        if self.performance is None:
+            self.serial(world, self.steps, begin, report, first_event, clock, sleep, cancel)
+            return results
+        # a recorded mix: its setup one step after the other, then its performance, each press at its place in the
+        # music (see mixreplay)
+        from .mixreplay import Performance
+        setup = [s for s in self.steps if float(s.get("at", 0)) < float(self.performance)]
+        if self.serial(world, setup, begin, report, first_event, clock, sleep, cancel):
+            Performance(self, world, report, first_event, clock, sleep, cancel).run(
+                [s for s in self.steps if float(s.get("at", 0)) >= float(self.performance)], begin)
+        return results
+
+    def serial(self, world, steps, begin, report, first_event, clock=time.time, sleep=time.sleep, cancel=None):
+        """Does `steps` one after the other, each at its time from `begin`: False if the run ended early."""
         # a press on a beat goes on by itself: the next press on the same beat, to another player, is not held back by
         # its connect and its hold. Any other step waits for it first.
         pressing = []
@@ -212,15 +263,16 @@ class Scenario:
             pressing.clear()
             return done
 
-        for step in self.steps:
+        for step in steps:
             alone = step.get("do") == "player" and "press" in step and step.get("on_beat") and "hold" not in step
             if not (alone and all(other.get("player") != step.get("player") for _, other, _, _ in pressing)):
                 if not pressed():
-                    return results
+                    return False
             while True:
                 wait = begin + float(step.get("at", 0)) - clock()
                 if cancel and cancel():
-                    return results
+                    pressed()
+                    return False
                 if wait <= 0:
                     break
                 sleep(min(wait, 0.2))
@@ -230,11 +282,13 @@ class Scenario:
                 if not ok:
                     report(step, False, message)
                     if step.get("required"):
-                        break
+                        pressed()
+                        return False
                     continue
             timed = self.wait_beat(world, step, cancel)
             if timed is False:
-                return results
+                pressed()
+                return False
             if alone and timed:
                 out = [False, "not done"]
 
@@ -251,9 +305,9 @@ class Scenario:
                 message += ". " + self.measure_phase(world, step, began_step, cancel)
             report(step, ok, message)
             if not ok and step.get("required"):
-                break
-        pressed()
-        return results
+                pressed()
+                return False
+        return pressed()
 
     @staticmethod
     def measure_phase(world, step, since, cancel=None):

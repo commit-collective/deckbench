@@ -5,8 +5,8 @@
 
 While a recording runs, every status of a real player (not the bench's own decks, not the device under test) is compared
 with the one before. What changed becomes an event: a track loaded, PLAY, a pause, CUE (pressed, or held for a while),
-SYNC on or off, MASTER taken. `MixRecorder.stop` turns them into scenario steps: `player` to do it again, then
-`expect_player` to check that the player did it.
+SYNC on or off, MASTER taken. `MixRecorder.stop` turns them into scenario steps: `player` to do it again, with its
+`expect`, what the player must then say of itself.
 
 A track's title and artist, when the bench has read them, go with its load. When a mixer reports what is on air, the
 changes are noted for bringing each channel in by hand. Hot cues, beat jumps and loop buttons sent by the bench
@@ -14,9 +14,12 @@ to a supported player are captured as explicit presses. Those pressed on the pla
 its statuses say it did (mixinfer.py), and their steps say `inferred`. Unexplained loops and position changes, pitch
 moves and ejects are kept as `log` steps and notes.
 
-A PLAY pressed while another player was the tempo master and playing is replayed on the same beat of the master's
-bar (`on_beat`): it is sent from half a bar before its time and waits for that beat, so it lands on the beat nearest
-to where it was, at the master's tempo of the replay.
+The recorder counts each player's beats as the monitor does (monitor.count_beat), in passes: a pass ends when the
+player jumps, stops or changes track. A press done while a player played gets a `mark`, its place in the music: a beat
+of a pass of that player, and how far before or after it the button went down. The reference is the master the press
+was quantized to, else the pressed player, else any player that played. A quantized press is marked a quarter beat
+before the beat it took effect on. The replay presses it there (mixreplay.py) and checks at the end that each player
+played its passes as recorded (`passes`).
 
 A replay begins with a setup: each player is checked (on the link, the same model, stopped) and loads the track it had
 when the recording began. MASTER and SYNC are pressed as they were then, and the pitch fader of the tempo master and of
@@ -25,8 +28,8 @@ time.
 
 A track starts from one of the DJ's hot cues. The DJ sets an empty pad where the track starts, while the player is
 stopped, and starts with that pad. A PLAY from where a hot cue of the DJ's is counts as that pad. The replay presses
-the hot cue with a `guard` that the pad still holds the recorded cue (its place, and a loop or not): it ends there if
-not, and never sets one. Recording presses nothing on the players. A hot cue the DJ sets during the take is found in
+the hot cue with a `guard` that the pad still holds the recorded cue (its place, and a loop or not), read a moment
+before its beat: it ends there if not, and never sets one. Recording presses nothing on the players. A hot cue the DJ sets during the take is found in
 a cue list the bench reads again after it.
 
 What the recorder knows it cannot replay exactly is a problem (`problems`): a start from no hot cue, a hot cue it
@@ -34,7 +37,9 @@ could not find, and moves it cannot tell. Each is said as it happens. A take wit
 `draft` and is not replayed.
 """
 import argparse
+import bisect
 import json
+import math
 import threading
 import time
 
@@ -59,6 +64,7 @@ STATUS_LAG = 0.1        # a status says a player started about this long after P
 STILL_MS = 5            # a CDJ-3000's position that moves less than this from one packet to the next stands still
 LANDED_MS = 150         # a playing CDJ-3000's position this far from where it would be has jumped there
 SETTLED = 3.0           # seconds after which what the inference made of an event is settled, unless it still follows it
+QUANTIZE_LOOK = 0.15    # seconds: a press a player quantized is placed by its beats from this long before its beat
 CUES_WAIT = 10.0        # seconds an event waits for its track's cue list before its problem is said anyway
 
 
@@ -256,12 +262,20 @@ class MixRecorder:
         detail["lost"] = ("PLAY from %s, which the replay cannot find: a %s has no hot cue pads Deckbench can press"
                           % (where, p.get("model") or "player"))
 
-    def beat(self, number, bar, now):
-        """A beat of player `number`, with its place in the bar, heard at `now`."""
+    def beat(self, number, bar, now, clock=None):
+        """A beat of player `number`, with its place in the bar, heard at `now`, and its counted beats (`clock`, see
+        monitor.count_beat) when its place in the track is known. Its passes are counted from 1, the first it plays
+        in the recording: a replay counts them the same way from its own start."""
         with self.lock:
             p = self.players.get(number)
-            if self.began is not None and p is not None and now >= self.began:
-                p["follower"].beat(now - self.began, bar)
+            if self.began is None or p is None or now < self.began:
+                return
+            p["follower"].beat(now - self.began, bar)
+            if clock:
+                if clock["pass"] != p.get("clock_pass"):
+                    p["clock_pass"], p["passes"] = clock["pass"], p.get("passes", 0) + 1
+                p.setdefault("clocks", []).append((now - self.began, clock["pos"], clock["bpm"], p["passes"],
+                                                   clock["master"]))
 
     def _add_player(self, number, name, st, t):
         self.players[number] = {"name": name, "model": model_title(name), "first": dict(st), "first_t": t,
@@ -411,7 +425,7 @@ class MixRecorder:
             if now == "cued":
                 add("cue")
             elif now == "paused":
-                add("pause")
+                add("pause", stood=st.get("track_beat"))
             elif now not in HELD and now != SCRATCH:
                 add("stopped", state=now)
         elif was == "paused" and now == "cued":
@@ -484,7 +498,7 @@ class MixRecorder:
             if text and all(text != known for _, known in problems):
                 problems.append((t, text))
         stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(began if began else time.time()))
-        scenario = build(players, events, name or "Mix recorded %s" % stamp, self.titles)
+        scenario = build(players, events, name or "Mix recorded %s" % stamp, self.titles, now)
         if problems:
             scenario = dict(scenario, name="Draft: " + scenario["name"], draft=True,
                             problems=[text for _, text in sorted(problems, key=lambda x: x[0])])
@@ -674,9 +688,9 @@ def transport(p):
     return Prolink.transport_method({"name": p.get("name") or p.get("model") or ""})
 
 
-def build(players, events, name, titles=None):
-    """The scenario of a recording: `players` as MixRecorder keeps them, `events` its (t, number, kind, details).
-    `titles(source, slot, rbid)` names the tracks the bench read."""
+def build(players, events, name, titles=None, end=None):
+    """The scenario of a recording: `players` as MixRecorder keeps them, `events` its (t, number, kind, details), `end`
+    when it stopped. `titles(source, slot, rbid)` names the tracks the bench read."""
     notes, setup, steps = [], [], []
 
     def named(source, slot, rbid):
@@ -756,7 +770,8 @@ def build(players, events, name, titles=None):
         if kind in ("play", "pause", "cue", "cue_hold") and how != "buttons":
             fader = how == "fader"
             if kind == "play" and fader:
-                actions.append(on_beat(at, {"do": "player", "player": n, "press": "start"}, d.get("on")) + ({"play": True}, 2))
+                actions.append(on_beat(at, {"do": "player", "player": n, "press": "start"}, d.get("on"), t)
+                               + ({"play": True}, 2))
             elif kind == "cue" and fader:          # fader start's stop takes the player back to its cue
                 actions.append((at, {"do": "player", "player": n, "press": "stop"}, {"play": False}, 2))
             elif kind == "pause" and fader:
@@ -774,24 +789,21 @@ def build(players, events, name, titles=None):
             match = {"model": players[n]["model"], "online": True, **d["track"]}
             if d["press"] in LOOP_BUTTONS or d["press"] in BEAT_LOOPS:
                 match["loop"] = d["loop"]
-            send_at = round(at - player_transport.SETTLE, 2)
-            steps.append({"at": send_at, "do": "expect_player", "player": n, "match": match,
-                          "within": 0.2, "required": True})
-            actions.append((at, guarded({"do": "player", "player": n, "press": d["press"], "send_at": send_at}, d),
-                            d.get("result"), 1))
+            actions.append((at, guarded({"do": "player", "player": n, "press": d["press"], "only_if": match,
+                                         "required": True, "_when": {"t": t}}, d), d.get("result"), 1))
         elif d.get("press") and (kind in ("jump", "loop", "loop_end", "loop_in")
                                  or kind == "loop_resize" and d["of"].get("press")):
             at_, step, confirm, within = inferred(max(0.0, round(lead + d.get("at", t), 2)), n, kind, d,
                                                   players[n]["model"])
+            step["_when"] = {"t": d.get("at", t), "beat": bool(d.get("beat")), "before": QUANTIZE_LOOK}
             actions.append((at_, guarded(step, d), confirm, within))
         elif kind == "play" and d.get("press"):
             match = {"model": players[n]["model"], **d["track"], "play": False}
             confirm = {"play": True, **cue_landing(d)}
             if d.get("cue_loop"):
                 confirm["loop"] = True
-            step = {"do": "player", "player": n, "press": d["press"], "only_if": match, "inferred": True,
-                    "send_at": round(max(0.0, at - player_transport.SETTLE), 2)}
-            actions.append(on_beat(at, guarded(step, d, stopped=True), d.get("on")) + (confirm, 2))
+            step = {"do": "player", "player": n, "press": d["press"], "only_if": match, "inferred": True}
+            actions.append(on_beat(at, guarded(step, d, stopped=True), d.get("on"), t) + (confirm, 2))
         elif kind == "load":
             title = named(d["source"], d["slot"], d["rbid"])
             if not loadable(d["source"], d["slot"]):
@@ -805,10 +817,14 @@ def build(players, events, name, titles=None):
             if d.get("already"):
                 note(at, "player %d was playing when the recording began: it starts from where it loads, not from "
                          "where it was" % n)
-            actions.append(on_beat(at, {"do": "player", "player": n, "press": "play-pause"}, d.get("on"))
+            actions.append(on_beat(at, {"do": "player", "player": n, "press": "play-pause"}, d.get("on"), t)
                            + ({"play": True}, 2))
         elif kind == "pause":
-            actions.append((at, {"do": "player", "player": n, "press": "play-pause"}, {"play": False}, 2))
+            confirm = {"play": False}
+            if d.get("stood"):                  # where it stopped, to a beat
+                confirm["track_beat"] = {"min": d["stood"] - 1, "max": d["stood"] + 1}
+            actions.append((at, {"do": "player", "player": n, "press": "play-pause",
+                                 "_when": {"t": t - STATUS_LAG, "stood": d.get("stood")}}, confirm, 2))
         elif kind == "cue":
             actions.append((at, {"do": "player", "player": n, "press": "cue"}, {"state": "cued"}, 2))
         elif kind == "cue_hold":
@@ -820,7 +836,7 @@ def build(players, events, name, titles=None):
             actions.append((at, {"do": "player", "player": n, "press": "sync-off"},
                             dict({"sync": False}, **({"pitch": pitch_range(d["pitch"])} if "pitch" in d else {})), 2))
         elif kind == "master" and d.get("handed"):     # the player gives it: looked for, not pressed or required
-            steps.append({"at": at, "do": "expect_player", "player": n, "match": {"master": True}, "within": 1})
+            actions.append((at, {"do": "expect_player", "player": n, "match": {"master": True}, "within": 1}, None, 0))
         elif kind == "master":                  # its fader where it was then: set by hand, checked here
             actions.append((at, {"do": "player", "player": n, "press": "master"},
                             dict({"master": True}, **({"pitch": pitch_range(d["pitch"])} if "pitch" in d else {})), 2))
@@ -849,29 +865,27 @@ def build(players, events, name, titles=None):
             note(at, "player %d stopped (%s)" % (n, d["state"]))
         elif kind == "joined":
             note(at, "player %d came on the link with track %d loaded: not replayed" % (n, d["rbid"]))
-    # an expectation waits until it holds, and the next steps wait for it: it waits no longer than the gap to the next
+    # each action at the place in the music it was done, `mark`: the replay does it there, whatever its clock says.
+    # What it must have done is checked after it (`expect`), while the next actions go on.
     actions.sort(key=lambda a: a[0])
-    last = 0.0              # the time the step before was sent at
-    for i, (at, step, match, within) in enumerate(actions):
-        # a step on a beat is sent before its time and waits for the beat, but after the action before it: the runner
-        # does one step at a time, and a step waiting for its beat would hold back that action. After one on a beat,
-        # it may be sent with it: both wait for their beat, which may be the same one
-        sent = max(step.pop("send_at", at), last if i and actions[i - 1][1].get("on_beat") else
-                   actions[i - 1][0] if i else 0.0)
-        last = sent
-        steps.append(dict({"at": sent}, **step))
-        if match is None:
-            continue
-        gap = actions[i + 1][0] - at if i + 1 < len(actions) else within
-        check = {"at": at, "do": "expect_player", "player": step["player"], "match": match,
-                 "within": round(max(0.5, min(within, gap - 0.1)), 2)}
-        if "on_beat" in step and (not step.get("inferred") or match.get("play")):    # a start: how close it came
-            check["phase_to"] = {"player": step["on_beat"]["player"]}
-        if step.get("press") == "sync-off" or step.get("press") == "master" and "pitch" in match:
-            check["required"] = True            # a tempo not as it was: the replay goes no further
-        steps.append(check)
+    for at, step, match, within in actions:
+        when = step.pop("_when", None) or {"t": at - lead - STATUS_LAG}
+        mark = step["do"] == "player" and "press" in step and mark_of(players, step["player"], **when)
+        if mark:
+            step["mark"] = mark
+        if match is not None:
+            check = {"match": match, "within": max(0.5, within)}
+            if when.get("ref") is not None:     # a start on another player's beat: how close it came
+                check["phase_to"] = {"player": when["ref"]}
+            if step.get("press") == "sync-off" or step.get("press") == "master" and "pitch" in match:
+                check["required"] = True        # a tempo not as it was: the replay goes no further
+            step["expect"] = check
+        steps.append(dict({"at": at}, **step))
     steps = sorted(setup + steps, key=lambda s: s["at"])
-    scenario = {"name": name, "record_mix": RECORD_MIX, "steps": steps}
+    if end is None:
+        end = max((p.get("last_t", 0.0) for p in players.values()), default=0.0)
+    scenario = {"name": name, "record_mix": RECORD_MIX, "performance": lead, "steps": steps,
+                "passes": {str(n): passes_of(p, end, lead) for n, p in sorted(players.items()) if p.get("clocks")}}
     if notes:
         scenario["notes"] = notes
     return scenario
@@ -893,13 +907,7 @@ def inferred(at, n, kind, d, model):
     the player has the track, plays, and loops or not as it did: RELOOP/EXIT would start a loop where it should end one."""
     match = {"model": model, **d["track"], "play": True}
     match["loop"] = kind in ("loop_end", "loop_resize") or bool(d.get("in_loop"))
-    settle = player_transport.SETTLE
-    step = {"do": "player", "player": n, "press": d["press"], "only_if": match, "inferred": True,
-            "send_at": round(max(0.0, at - settle), 2)}
-    if d.get("beat"):       # on the player's own beat, as the press was, waited for from half a second before
-        # sent a quarter beat early: a player that quantizes does it on the beat, as it did the DJ's press
-        step["on_beat"] = {"player": n, "beat": d["beat"], "early": round((settle + d.get("beat_s", 0) / 4) * 1000)}
-        step["send_at"] = round(max(0.0, at - settle - 0.5), 2)
+    step = {"do": "player", "player": n, "press": d["press"], "only_if": match, "inferred": True}
     confirm = cue_landing(d) if kind == "jump" else None if kind == "loop_in" else {"loop": kind != "loop_end"}
     return at, step, confirm or None, 1
 
@@ -969,15 +977,62 @@ def match_button_status(events):
         yield at, number, kind, detail
 
 
-def on_beat(at, step, on):
-    """(at, step) for an action, on the master's beat it was done on if `on` says one: sent half a bar early. The
-    button goes down a quarter beat before the beat, as the DJ's did: a player that quantizes waits for it."""
-    if not on:
-        return (at, step)
-    early = round((player_transport.SETTLE + on["period"] / 4) * 1000)
-    step = dict(step, on_beat={"player": on["player"], "beat": on["beat"], "early": early},
-                send_at=round(max(0.0, at - 2 * on["period"]), 2))
-    return (at, step)
+def on_beat(at, step, on, t):
+    """(at, step) for a start a status showed at `t`: on the beat of the master it was done on if `on` says one (the
+    latest beat of that player at `t`), else at `t` less a status's lag."""
+    when = {"t": t, "beat": True, "seen": True, "ref": on["player"]} if on else {"t": t - STATUS_LAG}
+    return at, dict(step, _when=when)
+
+
+def clock_at(p, t, before=0.0):
+    """Where player `p` was at `t` (seconds into the recording) by its counted beats, from its last beat before
+    `t - before`: (pass, its beat of the track from 0 as a fraction, a beat's seconds, master), or None if no beat
+    came in the beat and a half before (it was stopped)."""
+    clocks = p.get("clocks") or []
+    i = bisect.bisect_left(clocks, (t - before,)) - 1
+    if i < 0:
+        return None
+    at, pos, bpm, number, master = clocks[i]
+    period = 60.0 / bpm
+    if t - before - at > 1.5 * period + 0.1:
+        return None
+    return number, pos + (t - at) / period, period, master
+
+
+def mark_of(players, n, t, beat=False, seen=False, ref=None, before=0.0, stood=None):
+    """The place in the music where player `n` did something at `t`: {"player", "pass", "track_beat", "offset_ms"},
+    the button down `offset_ms` from that beat of that pass of that player. It is told by `ref` if it played,
+    else by `n` itself, else by a player that played and was the tempo master, else by any that played. None if
+    none played. `beat`: the player quantized it onto that beat, the latest at `t` if a status showed it then (`seen`),
+    else the nearest to `t`. The button then goes down a quarter beat before it, as a DJ presses. Otherwise the
+    button goes down where `t` was: within the beat the player stopped in (`stood`, from 1) when that is known."""
+    clocks = {m: clock_at(p, t, before) for m, p in players.items()}
+    playing = [m for m in ([ref, n] + sorted(clocks)) if clocks.get(m)]
+    if not playing:
+        return None
+    m = playing[0] if playing[0] in (ref, n) else next((m for m in playing if clocks[m][3]), playing[0])
+    number, pos, period, _ = clocks[m]
+    if beat:
+        place = math.floor(pos + 0.1) if seen else round(pos)
+        offset = -period / 4
+    else:
+        if m == n and stood:
+            pos = min(max(pos, stood - 1 + 0.02), stood - 0.02)
+        place = math.floor(pos)
+        offset = (pos - place) * period
+    return {"player": m, "pass": number, "track_beat": int(place) + 1, "offset_ms": round(offset * 1000)}
+
+
+def passes_of(p, end, lead):
+    """What player `p` played, pass by pass: [pass, its first beat of the track (from 1), its beats or None if it
+    still played at `end`, when it began (seconds into the scenario)]. A replay is checked against it."""
+    out = {}
+    for at, pos, bpm, number, _ in p.get("clocks") or ():
+        row = out.setdefault(number, [number, int(pos) + 1, int(pos) + 1, at, at, bpm])
+        row[2], row[4], row[5] = int(pos) + 1, at, bpm
+    last = max(out, default=None)
+    return [[number, first, None if number == last and end - seen <= 1.5 * 60.0 / bpm + 0.1 else final - first + 1,
+             round(lead + began, 2)] for number, (number, first, final, began, seen, bpm) in sorted(out.items())]
 
 
 def merge_pitch(events):

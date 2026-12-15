@@ -104,11 +104,19 @@ then an `expect_player` that checks it, at their seconds after the start of the 
 - SYNC on or off, MASTER taken. A player that becomes the master by itself, because the master stopped, is only
   checked: its MASTER is not pressed
 
-A PLAY pressed while another player was the tempo master and playing keeps its place on the master's beat: it becomes
-a step `on_beat` that beat of the master's bar, sent half a bar before its time but not before the step recorded
-before it, so it lands on the beat nearest to
-where it was even if the tempo is not quite the same. Which beat it was is read from the players' statuses, which
-come five times a second: a PLAY pressed far from a beat may be put on the next one.
+A press done while a player was playing keeps its place in the music. The recording counts each player's beats in
+passes: a pass ends when the player jumps, loops back, stops or changes track. The press gets a `mark`, a beat of a
+pass of one player and how far from it the button went down. That player is the master the press was quantized to,
+else the pressed player, else any player that played. A quantized press is marked a quarter beat before the beat it
+took effect on, so the player's quantize puts it on that beat again.
+
+The replay does the setup one step after the other, then gives each player a worker of its own, so presses on one
+beat to two players go down together. A press waits for its player's pass and works out its time from that player's
+latest beat until it goes. A press that cannot go down within 50 ms of its place, or whose player has gone on to a
+later pass, is missed: it fails and is not pressed. Steps without a mark go by the clock, moved by how far the last
+marked press was from its recorded time. What each press must do (`expect`) is checked while the next steps go on. At
+the end, the replay checks that each player played its passes as recorded: where each began, within a beat, and where
+each ended.
 
 On a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2, Record Mix keeps the exact loop, hot cue, beat jump, Quantize and Slip commands sent from the card or API.
 Replay checks the track, plus the active-loop state for loop buttons. It also checks a loop start or exit when the
@@ -179,8 +187,8 @@ seconds.
 
 A track's title and artist go with its load when the bench has read them (Read track info, or a player's card). When a
 mixer on the link reports which channels are on air, each change is noted too, "player 2 on air", for bringing its
-fader up by hand. After a PLAY done on a beat, the check that follows says how far the player's beats came from the
-master's, in milliseconds (`phase_to`): if they come late every time, `"early"` on the `on_beat` can make up for it.
+fader up by hand. After a start on another player's beat, the check that follows says how far the player's beats came
+from that player's, in milliseconds (`phase_to`).
 
 Before a scenario with real players runs, RUN asks the bench whether everything it needs is there: each player and its
 model, Player control, the presses each model takes, stopped players, a bench deck to send loads from, and each track
@@ -225,8 +233,10 @@ A hot cue press can have a `guard`, `{"source", "slot", "rbid", "pad"}` with `"m
 pad's `hot-cue-N` or `hot-cue-delete-N`, and a delete
 needs `ms`. Before the step waits for its time or beat, the bench reads that track's hot cues from the player. It sends
 the press only if the player has that track loaded and the pad holds a cue at `ms` (within a millisecond) of the type
-`loop` says. With `stopped`, the player must not be playing. All of it is checked again, the pad read anew,
-right before the button goes down, and the track and transport once more after that read. A track loaded in the moment
+`loop` says. With `stopped`, the player must not be playing. All of it is checked again right before the button goes
+down. For a recall, the read before the step's time stands for the pad once and for 5 seconds, and only the track and
+transport are checked again, so the button goes down on time. A read older than that refuses the press. A delete, or a
+press with no read before it, reads the pad anew and checks the track and transport once more after that read. A track loaded in the moment
 between that last check and the button can still take the press, during a recording too. A delete is said done only when a cue list read after it shows the pad empty.
 Otherwise the step fails and the pad is left as it is. A cue list that does not decode in full counts as not read. A
 guarded press does not set a cue on an empty pad, as long as nobody edits that player's pads or loads a track on it

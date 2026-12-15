@@ -24,6 +24,11 @@ def ms(beat):
     return beat * 60000 / BPM
 
 
+def beat_mark(track_beat, player=2, number=1):
+    """The mark of a press the player quantized onto `track_beat` of its pass `number`."""
+    return {"player": player, "pass": number, "track_beat": track_beat, "offset_ms": -round(60000 / BPM / 4)}
+
+
 class Deck:
     """A player that plays for real: its place moves on, goes round its loop, and is said in statuses each 0.2 s or so."""
 
@@ -88,7 +93,7 @@ class Deck:
 
     def stop(self):
         scenario = self.s.recorder.stop("test")
-        Scenario({"steps": scenario["steps"], "record_mix": scenario["record_mix"]})      # a draft too: the player plays when the recording begins
+        Scenario({k: scenario[k] for k in ("steps", "record_mix", "performance", "passes")})    # a draft too: the player plays when the recording begins
         self.scenario, self.problems = scenario, scenario.get("problems", [])
         self.steps = [x for x in scenario["steps"] if x.get("inferred")]
         self.notes = scenario.get("notes", [])
@@ -197,8 +202,8 @@ class HotCues(unittest.TestCase):
         d.run(4)
         self.assertEqual(d.stop(), ["hot-cue-3"])
         self.assertFalse(d.steps[0]["only_if"]["play"])
-        expected = next(step["match"] for step in d.scenario["steps"]
-                        if step["do"] == "expect_player" and "track_beat" in step["match"])
+        expected = next(step["expect"]["match"] for step in d.scenario["steps"]
+                        if "track_beat" in step.get("expect", {}).get("match", {}))
         self.assertTrue(expected["loop"])
 
     def test_hot_cue_recovers_when_metadata_arrives_after_the_jump(self):
@@ -207,8 +212,8 @@ class HotCues(unittest.TestCase):
         d.run(3)
         d.s.recorder.analysis = lambda *track: {"grid": GRID, "cues": self.CUES}
         self.assertEqual(d.stop(), ["hot-cue-3"])
-        expected = next(step["match"] for step in d.scenario["steps"]
-                        if step["do"] == "expect_player" and "track_beat" in step["match"])
+        expected = next(step["expect"]["match"] for step in d.scenario["steps"]
+                        if "track_beat" in step.get("expect", {}).get("match", {}))
         self.assertEqual(expected["track_beat"], {"min": 65, "max": 68})
 
     def test_a_whole_beat_jump_onto_a_cue_read_later_is_that_cue(self):
@@ -281,9 +286,9 @@ class Loops(unittest.TestCase):
                     d.run(4)
                     self.assertEqual(d.stop(), ["beat-loop-%d" % size, "reloop-exit"])
                     on = d.steps[0]
-                    self.assertEqual(on["on_beat"]["beat"], start % 4 + 1)
-                    self.assertAlmostEqual(on["at"], 12 + pressed - 0.75, delta=0.3)
-                    self.assertAlmostEqual(d.steps[1]["at"], 12 + left - 0.1, delta=0.45)
+                    self.assertEqual(on["mark"], beat_mark(start + 1))
+                    self.assertAlmostEqual(on["at"], 12 + pressed, delta=0.3)
+                    self.assertAlmostEqual(d.steps[1]["at"], 12 + left, delta=0.45)
                     self.assertEqual(d.notes, [])
 
     def test_out_alone_loops_back_to_the_cue_it_started_from(self):
@@ -297,8 +302,8 @@ class Loops(unittest.TestCase):
                 d.run(5)
                 d.stop()
                 self.assertEqual([s["press"] for s in d.steps], ["loop-out"])
-                self.assertEqual(d.steps[0]["on_beat"]["beat"], 1)
-                self.assertAlmostEqual(d.steps[0]["at"], 12 + out - 0.75, delta=0.3)
+                self.assertEqual(d.steps[0]["mark"], beat_mark(17))
+                self.assertAlmostEqual(d.steps[0]["at"], 12 + out, delta=0.3)
                 self.assertEqual(d.problems, [])
 
     def test_a_status_half_changed_at_the_jump_back_does_not_move_the_bar(self):
@@ -320,7 +325,7 @@ class Loops(unittest.TestCase):
                 d.run(5)
                 d.stop()
                 self.assertEqual([s["press"] for s in d.steps], ["loop-out"])
-                self.assertEqual(d.steps[0]["on_beat"]["beat"], 1)
+                self.assertEqual(d.steps[0]["mark"], beat_mark(17))
 
     def test_a_status_without_its_beat_in_a_loop_is_no_new_loop(self):
         for seed in SEEDS:
@@ -351,7 +356,7 @@ class Loops(unittest.TestCase):
                 d.run(5)
                 d.stop()
                 self.assertEqual([s["press"] for s in d.steps], ["loop-in", "loop-out"])
-                self.assertAlmostEqual(d.steps[0]["at"], 12 + pressed - 0.75, delta=0.3)
+                self.assertAlmostEqual(d.steps[0]["at"], 12 + pressed, delta=0.3)
                 self.assertAlmostEqual(d.steps[1]["at"], d.steps[0]["at"] + 4 / RATE, delta=0.3)
 
     def test_halved_and_doubled(self):

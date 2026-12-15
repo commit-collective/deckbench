@@ -52,6 +52,35 @@ def text(data, start, end):
 
 
 MOVING = ("playing", "looping", "cue playing", "cue scratching")
+JUMP = 1.5              # beats: a player's beat this far from where its count says begins a new pass
+PASSES = 512            # the passes of each player kept
+
+
+def count_beat(d, pos, bpm, now, st):
+    """A player's beats, counted: `d["clock"]` is its last beat, {"t", "pos" (its beat of the track, from 0), "bpm",
+    "pass", "master"}, and `d["passes"]` its passes, [pass, first pos, last pos]. A pass is a stretch it played on
+    without a break: a start from a stop, a jump, a loop going round, another track each begin one. Within a pass the
+    beats are counted, so a status in the middle of a change cannot move them. A beat that comes again right after
+    the one before (as some players send after a jump) is not counted twice. Recording and replay count them the same
+    way, so a pass and a beat in it name the same moment of the music in both."""
+    track = (st.get("source"), st.get("slot"), st.get("rbid"))
+    clock, new = d.get("clock"), True
+    if clock and clock["track"] == track and clock["bpm"] > 0:
+        gap = now - clock["t"]
+        period = 60.0 / ((clock["bpm"] + bpm) / 2.0)
+        if gap <= 2 * period + 0.5:
+            expected = clock["pos"] + round(gap / period)
+            if abs(pos - expected) < JUMP:
+                if expected == clock["pos"]:            # the same beat again
+                    return
+                pos, new = expected, False
+    number = (clock["pass"] if clock else 0) + new
+    d["clock"] = {"t": now, "pos": pos, "bpm": bpm, "pass": number, "track": track, "master": bool(st.get("master"))}
+    passes = d.setdefault("passes", collections.deque(maxlen=PASSES))
+    if new:
+        passes.append([number, pos, pos])
+    else:
+        passes[-1][2] = pos
 
 
 def follow_stop(d, previous, st, now):
@@ -468,8 +497,7 @@ class Monitor:
         d["name"] = d["name"] or text(data, 0x0B, 0x1F)
         d["number"] = d["number"] if d["number"] is not None else data[0x21]
         st = d["status"]
-        if self.mix is not None and 1 <= bar <= 4 and not d["ours"] and not d["unit"]:
-            self.mix.beat(d["number"], bar, now)
+        placed = False
         if 1 <= bar <= 4:
             pos = bar - 1.0
             good = d.get("good_status")
@@ -489,11 +517,16 @@ class Monitor:
                     if abs(first - pos) <= 1:
                         pos = first
                 d["start_from"] = None
+                placed = True
             # The reported bar need not match the absolute track count.
             d["bar_phase"] = [now, bar - 1.0, bpm]
             d["beat_since_status"] = True
             d["phase"], d["phase_seen"] = [now, pos, bpm], now
+            if placed and not d["ours"]:
+                count_beat(d, pos, bpm, now, st)
             self.net.align_synced(d, now)
+        if self.mix is not None and 1 <= bar <= 4 and not d["ours"] and not d["unit"]:
+            self.mix.beat(d["number"], bar, now, dict(d["clock"]) if placed else None)
         return "%s #%d: beat %d of 4, %.1f BPM" % (d["name"] or "?", d["number"] if d["number"] is not None else 0, bar, bpm)
 
     # -- what the page is given --

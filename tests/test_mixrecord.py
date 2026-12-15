@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Recording a mix of real players as a scenario that plays it again on them."""
 import struct
+import time
 import unittest
 from unittest.mock import patch
 
@@ -73,7 +74,8 @@ class Session:
             self.monitor.status(device, player.packet(), self.now)
 
     def wait(self, seconds, *players, beats_per_second=128 / 60):
-        """`seconds` pass, the players saying how they are each 0.2 s. A playing one moves on in its track."""
+        """`seconds` pass, the players saying how they are each 0.2 s. A playing one moves on in its track, and says
+        each beat it comes to."""
         end = self.now + seconds
         while self.now < end - 1e-9:
             self.now = round(self.now + 0.2, 3)
@@ -82,9 +84,20 @@ class Session:
                     pos = player.__dict__.get("pos")
                     if pos is None or int(pos) != player.beat:      # a test moved it: from there
                         pos = float(player.beat)
-                    player.pos = pos + 0.2 * beats_per_second * (1 + player.pitch / 100)
+                    rate = beats_per_second * (1 + player.pitch / 100)
+                    player.pos = pos + 0.2 * rate
                     player.beat = int(player.pos)
+                    for k in range(int(pos) + 1, player.beat + 1):
+                        self.beat(player, k, self.now - (player.pos - k) / rate)
             self.hear(*players)
+
+    def beat(self, player, k, at):
+        """Player `player`'s beat packet as it comes to beat `k` of its track (from 1), at `at`."""
+        data = bytearray(0x60)
+        data[0x21], data[0x5A:0x5C] = player.link.number, (12800).to_bytes(2, "big")
+        data[0x5C] = (k - 1) % 4 + 1
+        device = self.monitor.device(player.ip, at, False, player.link.name.decode(), player.link.number)
+        self.monitor.beat(device, bytes(data), at)
 
 
 GRID = [[round(i * 60000 / 128), i % 4 + 1, 12800] for i in range(600)]
@@ -141,27 +154,25 @@ class Recording(unittest.TestCase):
         self.assertEqual(actions(scenario), [
             (0.5, 1, "load 2476"),
             (10.5, 1, "master"),
-            (13.1, 1, "hot-cue-1"),                                # each track starts from a hot cue
+            (13.2, 1, "hot-cue-1"),                                # each track starts from a hot cue
             (17.2, 2, "load 205"),
             (20.2, 2, "sync-on"),
-            (20.26, 2, "hot-cue-1"),                                # half a bar early, to wait for its beat
+            (21.2, 2, "hot-cue-1"),
             (23.2, 2, "master"),
             (24.2, 1, "cue")])
         starts = [x for x in scenario["steps"] if x.get("press") == "hot-cue-1"]
-        self.assertNotIn("on_beat", starts[0])                       # player 1 started with no master playing
-        self.assertEqual(starts[1]["on_beat"]["player"], 1)           # player 2 on player 1's beat
-        self.assertIn(starts[1]["on_beat"]["beat"], (1, 2, 3, 4))
-        self.assertEqual(starts[1]["on_beat"]["early"], round((0.1 + 60 / 128 / 4) * 1000))  # before the beat
+        self.assertNotIn("mark", starts[0])                          # player 1 started with no player playing
+        self.assertEqual(starts[1]["mark"], {"player": 1, "pass": 1, "track_beat": 18,      # on player 1's beat,
+                                             "offset_ms": -round(60000 / 128 / 4)})      # pressed before it
+        self.assertEqual(scenario["passes"], {"1": [[1, 2, 23, 13.47]], "2": [[1, 2, None, 21.47]]})
         load = next(s for s in scenario["steps"] if s.get("load") == 205)
         self.assertEqual((load["source"], load["slot"]), (1, "usb"))
         setup = [s for s in scenario["steps"] if s["do"] == "expect_player" and s["at"] == 0]
         self.assertEqual([(x["player"], x["match"]) for x in setup], [
             (1, {"online": True, "play": False, "model": "XDJ-1000MK2"}),
             (2, {"online": True, "play": False, "model": "CDJ-2000NXS2"})])
-        play = scenario["steps"].index(next(x for x in scenario["steps"] if x.get("press") == "hot-cue-1" and x["player"] == 2))
-        self.assertEqual(scenario["steps"][play + 1]["match"], {"play": True, "source": 1, "slot": 3, "rbid": 205,
-                                                                "track_beat": {"min": 0, "max": 3}})
-        self.assertLessEqual(scenario["steps"][play + 1]["within"], 1.9)       # no longer than the gap to the next step
+        self.assertEqual(starts[1]["expect"]["match"], {"play": True, "source": 1, "slot": 3, "rbid": 205,
+                                                       "track_beat": {"min": 0, "max": 3}})
         self.assertNotIn("notes", scenario)
         self.assertEqual([x for x in actions(scenario, setup=True) if x[0] < 12],
                          [(0.5, 1, "load 2476"), (10.5, 1, "master"), (11.0, 1, "sync-off"), (11.0, 2, "sync-off")])
@@ -235,7 +246,8 @@ class Recording(unittest.TestCase):
     def test_the_bench_decks_and_nothing_heard_are_left_out(self):
         s = Session()
         scenario = s.recorder.stop("empty")
-        self.assertEqual(scenario, {"name": "empty", "record_mix": RECORD_MIX, "steps": []})
+        self.assertEqual(scenario, {"name": "empty", "record_mix": RECORD_MIX, "performance": 3.0, "steps": [],
+                                    "passes": {}})
         self.assertFalse(s.recorder.recording)
         s.recorder.observe(1, "CDJ", {"state": "cued"}, 101.0)       # not recording: nothing kept
         self.assertEqual(s.recorder.snapshot()["players"], [])
@@ -819,17 +831,40 @@ class Guards(unittest.TestCase):
         self.assertEqual(order, ["wait", "check"])               # checked after the connect's wait
         self.assertEqual(sent, [transport.packet(transport.CONNECT), transport.packet(transport.DISCONNECT)])
 
-    def test_the_pad_is_read_again_right_before_the_button_goes_down(self):
-        cue, cues, sent = {"slot": 8, "ms": 30464, "loop": False}, [], []
-        cues.append(cue)
+    def test_a_pad_not_read_before_is_read_right_before_the_button_goes_down(self):
+        cues, sent = [], []
         net = self.net(cues)
         net.control_devices = lambda: [self.device]
-        self.assertTrue(net.guard_check({"player": 2, "press": "hot-cue-8", "guard": self.guard})[0])
-        cues.clear()                                            # cleared while the step waited for its beat
         got, message = net.guarded_press(self.device, "hot-cue-8", self.guard, self.api(sent))
         self.assertFalse(got)
         self.assertIn("does not hold", message)
         self.assertEqual(len(sent), 2)                          # the connect and the disconnect, no button
+
+    def test_a_pad_read_before_the_beat_stands_for_its_press_once_and_for_a_while(self):
+        cues, sent = [{"slot": 8, "ms": 30464, "loop": False}], []
+        net = self.net(cues)
+        net.control_devices = lambda: [self.device]
+        self.assertTrue(net.guard_check({"player": 2, "press": "hot-cue-8", "guard": self.guard})[0])
+        net.read_pad = lambda device, pad: self.fail("read again")
+        got, _ = net.guarded_press(self.device, "hot-cue-8", self.guard, self.api(sent))
+        self.assertTrue(got)                                    # the track and transport only, from the status
+        self.assertEqual(len(sent), 4)
+        net = self.net(cues)
+        net.control_devices = lambda: [self.device]
+        self.assertTrue(net.guard_check({"player": 2, "press": "hot-cue-8", "guard": self.guard})[0])
+        later = time.monotonic() + net.GUARD_FRESH + 0.5
+        sent.clear()
+        with patch("deckbench.protocols.prolink.time.monotonic", lambda: later):
+            got, message = net.guarded_press(self.device, "hot-cue-8", self.guard, self.api(sent))
+        self.assertFalse(got)
+        self.assertIn("more than 5 s", message)
+        self.assertEqual(len(sent), 2)
+        loaded = dict(self.device, status=dict(self.device["status"], rbid=100))
+        self.assertTrue(net.guard_check({"player": 2, "press": "hot-cue-8", "guard": self.guard})[0])
+        net.control_devices = lambda: [loaded]
+        got, message = net.guarded_press(self.device, "hot-cue-8", self.guard, self.api(sent))
+        self.assertFalse(got)
+        self.assertIn("another track", message)
 
     def test_a_track_loaded_while_the_pad_is_read_stops_the_press(self):
         net, sent, devices = self.net([]), [], [self.device]
@@ -1112,8 +1147,8 @@ class Pitch(unittest.TestCase):
             with self.subTest(press=press):
                 _, scenario = Pitch.take(self, move)
                 at = max(x["at"] for x in scenario["steps"] if x.get("press") == press and x["player"] == 2)
-                check = next(x for x in scenario["steps"] if x["do"] == "expect_player" and x["player"] == 2
-                             and x["at"] == at)
+                check = next(x["expect"] for x in scenario["steps"] if x.get("press") == press
+                             and x["player"] == 2 and x["at"] == at)
                 self.assertTrue(check.get("required"))
                 self.assertEqual(check["match"]["pitch"], {"min": round(pitch - 0.05, 2), "max": round(pitch + 0.05, 2)})
 
@@ -1287,8 +1322,8 @@ class Replay(unittest.TestCase):
         s.wait(1, one, two)
         scenario = s.recorder.stop()
         Scenario(scenario)
-        check = next(x for x in scenario["steps"] if x["do"] == "expect_player" and x.get("phase_to"))
-        self.assertEqual((check["player"], check["phase_to"]), (2, {"player": 1}))
+        step = next(x for x in scenario["steps"] if x.get("expect", {}).get("phase_to"))
+        self.assertEqual((step["player"], step["expect"]["phase_to"]), (2, {"player": 1}))
 
     def test_the_offset_between_two_players_beats(self):
         import time
@@ -1313,21 +1348,20 @@ class Replay(unittest.TestCase):
 
 
 class Build(unittest.TestCase):
-    def test_export_uses_the_configured_settle_time_for_pads(self):
+    def test_a_press_is_at_its_time_whatever_the_wait_before_its_button(self):
         track = {"source": 2, "slot": 3, "rbid": 77}
         players = {2: {"model": "CDJ-3000", "first_t": 0, "first": dict(track, state="paused")}}
         events = [
             (1.0, 2, "button", {"track": track, "press": "hot-cue-delete-1"}),
             (2.0, 2, "jump", {"track": track, "press": "beat-jump-forward", "beat": 1}),
         ]
-        for settle, explicit_at, beat_at, early in ((0.1, 12.9, 13.4, 100), (0.37, 12.63, 13.13, 370)):
+        for settle in (0.1, 0.37):
             with self.subTest(settle=settle), patch.object(transport, "SETTLE", settle):
                 steps = build(players, events, "test")["steps"]
                 explicit = next(step for step in steps if step.get("press") == "hot-cue-delete-1")
                 inferred = next(step for step in steps if step.get("press") == "beat-jump-forward")
-                self.assertEqual(explicit["at"], explicit_at)
-                self.assertEqual(inferred["at"], beat_at)
-                self.assertEqual(inferred["on_beat"]["early"], early)
+                self.assertEqual((explicit["at"], inferred["at"]), (13.0, 14.0))
+                self.assertNotIn("mark", inferred)              # no player played: by the wall clock
 
     def test_a_start_on_a_beat_is_sent_after_the_pause_before_it(self):
         track = {"source": 2, "slot": 3, "rbid": 77}
@@ -1340,9 +1374,8 @@ class Build(unittest.TestCase):
         steps = build(players, events, "t")["steps"]
         pause = max(i for i, x in enumerate(steps) if x.get("press") == "play-pause")
         start = next(i for i, x in enumerate(steps) if x.get("press") == "hot-cue-2")
-        self.assertLess(pause + 1, start)                       # the pause and its check, then the start
+        self.assertLess(pause, start)                           # the pause, then the start
         self.assertGreaterEqual(steps[start]["at"], 20.0)
-        self.assertIn("on_beat", steps[start])
 
     def test_steps_come_in_time_order_and_a_player_heard_later_is_noted(self):
         players = {4: {"model": "CDJ-3000", "first": {"rbid": 5, "source": 4, "slot": 3, "state": "cued", "sync": False,

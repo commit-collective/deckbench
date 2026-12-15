@@ -332,18 +332,17 @@ class PlayerControl(unittest.TestCase):
                 problems = got.get("problems", [])          # it plays when it begins, H before its cues were read
                 self.assertEqual([x for x in problems if "was playing when the recording began" not in x
                                   and "before Deckbench had read the track's hot cues" not in x], [])
-                scenario = Scenario({"steps": got["steps"], "record_mix": got.get("record_mix")})
+                scenario = Scenario({key: got[key] for key in ("steps", "record_mix", "performance", "passes") if key in got})
                 commands = [step for step in scenario.steps if step.get("press") in transport.NXS2_EXTRA_BUTTONS]
                 self.assertEqual([step["press"] for step in commands], [press for press, _ in presses])
                 self.assertFalse([step["text"] for step in scenario.steps
                                   if step["do"] == "log" and "by hand" in step["text"]], scenario.steps)
                 for command in commands:
-                    i = scenario.steps.index(command)
-                    guard = next(step for step in reversed(scenario.steps[:i])
-                                 if step["do"] == "expect_player" and step.get("required")
-                                 and step["at"] == command["at"])
-                    self.assertEqual(guard["match"]["rbid"], self.player.rbid)
-                    self.assertEqual(guard["match"]["model"], "XDJ-1000MK2")
+                    self.assertTrue(command.get("required"))
+                    self.assertEqual(command["only_if"]["rbid"], self.player.rbid)
+                    self.assertEqual(command["only_if"]["model"], "XDJ-1000MK2")
+                    guard = {"at": command["at"], "do": "expect_player", "player": 2, "match": command["only_if"],
+                             "within": 0}
                     self.assertTrue(scenario.do(self.world, guard, 0)[0])
                     if command.get("guard"):                # a recall: the pad must hold a cue, never set here
                         self.assertNotIn("empty", command["guard"])
@@ -355,8 +354,7 @@ class PlayerControl(unittest.TestCase):
                         continue
                     self.assertTrue(scenario.do(self.world, command, 0)[0])
                     if command["press"] in ("beat-loop-0.25", "reloop-exit"):
-                        result = next(step for step in scenario.steps[i + 1:]
-                                      if step["do"] == "expect_player" and not step.get("required"))
+                        result = dict(command["expect"], at=command["at"], do="expect_player", player=2)
                         self.assertTrue(scenario.do(self.world, result, 0)[0])
         finally:
             server.shutdown()
