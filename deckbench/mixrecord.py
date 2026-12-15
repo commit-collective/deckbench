@@ -43,6 +43,7 @@ import math
 import threading
 import time
 
+from .mixreplay import LEAD
 from .mixinfer import BUTTON_STATUS_WINDOW, CUE_MS, CUE_NEAR, Follower, grid_beat, hot_cue_at, place_of
 from .protocols import transport as player_transport
 from .protocols.monitor import model_title
@@ -65,6 +66,7 @@ STILL_MS = 5            # a CDJ-3000's position that moves less than this from o
 LANDED_MS = 150         # a playing CDJ-3000's position this far from where it would be has jumped there
 SETTLED = 3.0           # seconds after which what the inference made of an event is settled, unless it still follows it
 QUANTIZE_LOOK = 0.15    # seconds: a press a player quantized is placed by its beats from this long before its beat
+REACH = LEAD + 0.1      # seconds: a mark's pass must have begun this long before its button, for the replay to see it
 CUES_WAIT = 10.0        # seconds an event waits for its track's cue list before its problem is said anyway
 
 
@@ -272,6 +274,10 @@ class MixRecorder:
                 return
             p["follower"].beat(now - self.began, bar)
             if clock:
+                if clock.get("again") and p.get("clocks") and p["clocks"][-1][3] == p.get("passes"):
+                    p["clocks"].pop()                   # a start's first beat from where it stood
+                    p["passes"] -= 1
+                    p["clock_pass"] = None
                 if clock["pass"] != p.get("clock_pass"):
                     p["clock_pass"], p["passes"] = clock["pass"], p.get("passes", 0) + 1
                 p.setdefault("clocks", []).append((now - self.began, clock["pos"], clock["bpm"], p["passes"],
@@ -770,7 +776,8 @@ def build(players, events, name, titles=None, end=None):
         if kind in ("play", "pause", "cue", "cue_hold") and how != "buttons":
             fader = how == "fader"
             if kind == "play" and fader:
-                actions.append(on_beat(at, {"do": "player", "player": n, "press": "start"}, d.get("on"), t)
+                actions.append(on_beat(at, {"do": "player", "player": n, "press": "start"}, d.get("on"), t,
+                                       d.get("place"))
                                + ({"play": True}, 2))
             elif kind == "cue" and fader:          # fader start's stop takes the player back to its cue
                 actions.append((at, {"do": "player", "player": n, "press": "stop"}, {"play": False}, 2))
@@ -803,7 +810,7 @@ def build(players, events, name, titles=None, end=None):
             if d.get("cue_loop"):
                 confirm["loop"] = True
             step = {"do": "player", "player": n, "press": d["press"], "only_if": match, "inferred": True}
-            actions.append(on_beat(at, guarded(step, d, stopped=True), d.get("on"), t) + (confirm, 2))
+            actions.append(on_beat(at, guarded(step, d, stopped=True), d.get("on"), t, d.get("place")) + (confirm, 2))
         elif kind == "load":
             title = named(d["source"], d["slot"], d["rbid"])
             if not loadable(d["source"], d["slot"]):
@@ -817,7 +824,8 @@ def build(players, events, name, titles=None, end=None):
             if d.get("already"):
                 note(at, "player %d was playing when the recording began: it starts from where it loads, not from "
                          "where it was" % n)
-            actions.append(on_beat(at, {"do": "player", "player": n, "press": "play-pause"}, d.get("on"), t)
+            actions.append(on_beat(at, {"do": "player", "player": n, "press": "play-pause"}, d.get("on"), t,
+                                   d.get("place"))
                            + ({"play": True}, 2))
         elif kind == "pause":
             confirm = {"play": False}
@@ -872,6 +880,7 @@ def build(players, events, name, titles=None, end=None):
         when = step.pop("_when", None) or {"t": at - lead - STATUS_LAG}
         mark = step["do"] == "player" and "press" in step and mark_of(players, step["player"], **when)
         if mark:
+            at = round(lead + mark.pop("_down"), 2)     # the button's own time, as the replay places it
             step["mark"] = mark
         if match is not None:
             check = {"match": match, "within": max(0.5, within)}
@@ -977,11 +986,26 @@ def match_button_status(events):
         yield at, number, kind, detail
 
 
-def on_beat(at, step, on, t):
-    """(at, step) for a start a status showed at `t`: on the beat of the master it was done on if `on` says one (the
-    latest beat of that player at `t`), else at `t` less a status's lag."""
-    when = {"t": t, "beat": True, "seen": True, "ref": on["player"]} if on else {"t": t - STATUS_LAG}
+def on_beat(at, step, on, t, place=None):
+    """(at, step) for a start a status showed at `t`, from beat `place` of its track (from 0) if known: on the beat
+    of the master it was done on if `on` says one, else at `t` less a status's lag."""
+    when = {"t": t, "beat": True, "ref": on["player"], "start": place} if on else {"t": t - STATUS_LAG}
     return at, dict(step, _when=when)
+
+
+def started_at(p, t, place):
+    """When player `p`, which a status showed playing at `t`, began to play from beat `place` (from 0), worked out
+    from its first beat after that: a quantized start waits for its beat, and the beat it starts on is often not
+    sent. None if no beat came."""
+    clocks = p.get("clocks") or []
+    i = bisect.bisect_left(clocks, (t - STATUS_LAG,))
+    if place is None or i >= len(clocks):
+        return None
+    at, pos, bpm, _, _ = clocks[i]
+    period = 60.0 / bpm
+    if not 0 <= pos - place <= 2 or at - t > (pos - place + 1) * period + STATUS_LAG:
+        return None
+    return at - (pos - place) * period
 
 
 def clock_at(p, t, before=0.0):
@@ -999,28 +1023,35 @@ def clock_at(p, t, before=0.0):
     return number, pos + (t - at) / period, period, master
 
 
-def mark_of(players, n, t, beat=False, seen=False, ref=None, before=0.0, stood=None):
+def mark_of(players, n, t, beat=False, ref=None, before=0.0, stood=None, start=None):
     """The place in the music where player `n` did something at `t`: {"player", "pass", "track_beat", "offset_ms"},
     the button down `offset_ms` from that beat of that pass of that player. It is told by `ref` if it played,
     else by `n` itself, else by a player that played and was the tempo master, else by any that played. None if
-    none played. `beat`: the player quantized it onto that beat, the latest at `t` if a status showed it then (`seen`),
-    else the nearest to `t`. The button then goes down a quarter beat before it, as a DJ presses. Otherwise the
-    button goes down where `t` was: within the beat the player stopped in (`stood`, from 1) when that is known."""
-    clocks = {m: clock_at(p, t, before) for m, p in players.items()}
-    playing = [m for m in ([ref, n] + sorted(clocks)) if clocks.get(m)]
-    if not playing:
-        return None
-    m = playing[0] if playing[0] in (ref, n) else next((m for m in playing if clocks[m][3]), playing[0])
-    number, pos, period, _ = clocks[m]
-    if beat:
-        place = math.floor(pos + 0.1) if seen else round(pos)
-        offset = -period / 4
-    else:
-        if m == n and stood:
-            pos = min(max(pos, stood - 1 + 0.02), stood - 0.02)
-        place = math.floor(pos)
-        offset = (pos - place) * period
-    return {"player": m, "pass": number, "track_beat": int(place) + 1, "offset_ms": round(offset * 1000)}
+    none played. `beat`: the player quantized it onto the beat nearest to `t`, or for a start from beat `start` (from
+    0), onto the beat it began to play on, by its own beats after it. The button then goes down a quarter beat before
+    it, as a DJ presses. Otherwise the button goes down where `t` was: within the beat the player stopped in
+    (`stood`, from 1) when that is known. `_down` is when the button went down, in the recording's time."""
+    began = started_at(players[n], t, start) if start is not None and n in players else None
+    if began is not None:
+        t, before = began, 0.0
+    clocks = {m: clock_at(p, t, before) for m, p in players.items() if m != n or began is None}
+    order = [ref, n] + [m for m in sorted(clocks) if clocks[m] and clocks[m][3]] + sorted(clocks)
+    for m in dict.fromkeys(m for m in order if clocks.get(m)):
+        number, pos, period, _ = clocks[m]
+        if beat:
+            place = round(pos)
+            offset = -period / 4
+        else:
+            if m == n and stood:
+                pos = min(max(pos, stood - 1 + 0.02), stood - 0.02)
+            place = math.floor(pos)
+            offset = (pos - place) * period
+        down = t + (place - pos) * period + offset
+        first, start = next((at, b) for at, b, _, k, _ in players[m]["clocks"] if k == number)
+        if start <= place and first <= down - REACH:    # a beat of that pass, which the replay hears begin in time
+            return {"player": m, "pass": number, "track_beat": int(place) + 1, "offset_ms": round(offset * 1000),
+                    "_down": down}
+    return None
 
 
 def passes_of(p, end, lead):

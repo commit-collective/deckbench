@@ -1250,14 +1250,14 @@ function renderScenario() {
   $("sccopy").disabled = s.running || !s.name;
   $("scclear").disabled = s.running || !s.name;
   const done = s.results.length, bar = $("scbar");
-  bar.firstChild.style.width = s.total ? Math.round(100 * done / s.total) + "%" : "0";
+  bar.firstChild.style.width = s.total ? Math.min(100, Math.round(100 * done / s.total)) + "%" : "0";
   bar.classList.toggle("failed", !s.running && s.failed > 0);
   bar.classList.toggle("done", !s.running && !!s.name && s.failed === 0 && !s.stopped && !s.skipped);
   const note = $("scstatus");
   note.className = "note" + (!s.running && s.name ? (s.failed ? " bad" : s.stopped ? "" : " good") : "");
   if (s.skipped) { note.className = "note"; note.textContent = s.name + ": skipped, " + s.skipped; return renderResults(s); }
   note.textContent = !s.name ? "Steps and what they do: docs/scenarios.md" :
-    s.name + ": " + (s.running ? "playing, " : s.stopped ? "stopped, " : "done, ") + done + " of " + s.total + " steps" +
+    s.name + ": " + (s.running ? "playing, " : s.stopped ? "stopped, " : "done, ") + done + " of " + s.total + " results" +
     (s.failed ? ", " + s.failed + " expectation" + (s.failed > 1 ? "s" : "") + " failed" : !s.running && !s.stopped ? ", all expectations met" : "");
   renderResults(s);
 }

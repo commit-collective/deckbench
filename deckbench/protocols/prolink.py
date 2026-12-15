@@ -698,7 +698,7 @@ class Prolink(Protocol):
         self.source_network = None
         self.held = {}                      # player address: a CUE held down, or on its way (hold_player_cue)
         self.held_lock = threading.Lock()
-        self.guard_reads = {}               # (number, button, guard): when a guard_check read that pad and it held
+        self.guard_reads = {}               # (number, button, guard, read): (when a guard_check read that pad, its loads)
         self.downs = {}                     # player number: when the bench's last button press on it went down
         self.runtime = NetworkRuntime()
         self.observer = bool(observer)
@@ -2120,6 +2120,8 @@ class Prolink(Protocol):
             if parts[3] != "refresh":
                 return 404, {"error": "unknown metadata action"}
             return self.refresh_metadata(device)
+        if parts[2] in ("command", "load"):
+            self.forget_guards(device["number"])
         if parts[2] == "arm":
             if parts[3] not in ("0", "1"):
                 return 400, {"error": "arm must be 0 or 1"}
@@ -2241,8 +2243,8 @@ class Prolink(Protocol):
                 api("command", "cue-up")
         elif "press" in params:
             if "guard" in params:
-                return self.guarded_press(device, str(params["press"]), params["guard"], api)
-            code, body = api("command", str(params["press"]))
+                return self.guarded_press(device, str(params["press"]), params, api)
+            code, body = api("command", str(params["press"]), check=lambda: self.too_late(params))
         else:
             return False, "a player step needs `press` or `load`"
         if code >= 300:
@@ -2257,8 +2259,15 @@ class Prolink(Protocol):
         return self.downs.get(number)
 
     @staticmethod
-    def guard_key(number, button, guard):
-        return number, button, json.dumps(guard, sort_keys=True)
+    def guard_key(number, button, params):
+        """A pad read's key: the press it was read for, by its player, button, guard and `_read` (the one press of a
+        replay that asked, so that no other press takes a read it left)."""
+        return number, button, json.dumps(params.get("guard"), sort_keys=True), params.get("_read")
+
+    def forget_guards(self, number):
+        """Pad reads of player `number` no longer stand: the bench loaded or pressed something on it."""
+        for key in [key for key in self.guard_reads if key[0] == number]:
+            self.guard_reads.pop(key, None)
 
     def guard_check(self, params):
         """A guarded `player` step's cue list, read before the step waits for its beat (see `guarded`), so that a
@@ -2270,13 +2279,23 @@ class Prolink(Protocol):
         device = next((d for d in self.control_devices() if d["online"] and d["number"] == number), None)
         if device is None:
             return False, "no player %d on the link" % number
-        asked = time.monotonic()
+        asked, loads = time.monotonic(), (device.get("status") or {}).get("loads")
         ok, why = self.guarded(device, str(params.get("press")), params.get("guard"))
         if ok and str(params.get("press")) in transport.HOT_CUES:
-            self.guard_reads[self.guard_key(number, str(params.get("press")), params.get("guard"))] = asked
+            self.guard_reads[self.guard_key(number, str(params.get("press")), params)] = asked, loads
         return ok, why
 
-    def guarded_press(self, device, button, guard, api):
+    @staticmethod
+    def too_late(params):
+        """Why a press must not go, right before its button: its time (`_until`, time.time(), set by a replay) has
+        passed. None if it may."""
+        until = params.get("_until")
+        if until is not None and time.time() > until:
+            return "missed, not pressed: its time passed %.0f ms before its button could go down" % (
+                (time.time() - until) * 1000)
+        return None
+
+    def guarded_press(self, device, button, params, api):
         """A hot cue press with a `guard`, checked whole right before the button goes down, after the connect's wait:
         the track and transport from the latest status, the pad from a cue list read then, and the track and
         transport once more from the status after that read. A track loaded in the moment between that last check
@@ -2285,18 +2304,25 @@ class Prolink(Protocol):
         that it goes down on time: that read stands for the pad, once, and for GUARD_FRESH seconds. Read longer ago,
         the press is refused.
         (ok, message)."""
-        number = device["number"]
+        number, guard = device["number"], params["guard"]
         seen = {}
-        read = self.guard_reads.pop(self.guard_key(number, button, guard), None)
+        read = self.guard_reads.pop(self.guard_key(number, button, params), None)
 
         def check():
             def latest():
                 return next((d for d in self.control_devices() if d["online"] and d["number"] == number), None)
+            late = self.too_late(params)
+            if late:
+                return late
             seen["device"] = latest()
             if read is not None:
-                if time.monotonic() - read > self.GUARD_FRESH:
+                asked, loads = read
+                if time.monotonic() - asked > self.GUARD_FRESH:
                     return "the hot cues of player %d were read %.1f s before the press, more than %g s: pad %s " \
-                           "left as it is" % (number, time.monotonic() - read, self.GUARD_FRESH, guard.get("pad"))
+                           "left as it is" % (number, time.monotonic() - asked, self.GUARD_FRESH, guard.get("pad"))
+                if ((seen["device"] or {}).get("status") or {}).get("loads") != loads:
+                    return "player %d loaded a track since its hot cues were read: pad %s left as it is" % (
+                        number, guard.get("pad"))
                 ok, why = self.guard_holds(seen["device"], guard)
                 return None if ok else why
             ok, why = self.guarded(seen["device"], button, guard)

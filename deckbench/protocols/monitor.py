@@ -61,11 +61,14 @@ def count_beat(d, pos, bpm, now, st):
     "pass", "master"}, and `d["passes"]` its passes, [pass, first pos, last pos]. A pass is a stretch it played on
     without a break: a start from a stop, a jump, a loop going round, another track each begin one. Within a pass the
     beats are counted, so a status in the middle of a change cannot move them. A beat that comes again right after
-    the one before (as some players send after a jump) is not counted twice. Recording and replay count them the same
-    way, so a pass and a beat in it name the same moment of the music in both."""
+    the one before (as some players send after a jump) is not counted twice. A pass of one beat that a jump ends at
+    once was a start's first beat, sent while the player still said where it stood: the pass that follows takes its
+    place and its number. Recording and replay count them the same way, so a pass and a beat in it name the same
+    moment of the music in both."""
     track = (st.get("source"), st.get("slot"), st.get("rbid"))
-    clock, new = d.get("clock"), True
-    if clock and clock["track"] == track and clock["bpm"] > 0:
+    clock, new, again = d.get("clock"), True, False
+    passes = d.setdefault("passes", collections.deque(maxlen=PASSES))
+    if clock and clock["track"] == track and clock["bpm"] > 0 and not clock.get("stopped"):
         gap = now - clock["t"]
         period = 60.0 / ((clock["bpm"] + bpm) / 2.0)
         if gap <= 2 * period + 0.5:
@@ -74,9 +77,14 @@ def count_beat(d, pos, bpm, now, st):
                 if expected == clock["pos"]:            # the same beat again
                     return
                 pos, new = expected, False
+            elif (passes and passes[-1][0] == clock["pass"] and passes[-1][1] == passes[-1][2] == clock["pos"]
+                  and gap <= 1.5 * period + 0.1):
+                passes.pop()                        # a start's first beat from where it stood: this one is the start
+                clock, again = dict(clock, **{"pass": clock["pass"] - 1}), True
     number = (clock["pass"] if clock else 0) + new
     d["clock"] = {"t": now, "pos": pos, "bpm": bpm, "pass": number, "track": track, "master": bool(st.get("master"))}
-    passes = d.setdefault("passes", collections.deque(maxlen=PASSES))
+    if again:
+        d["clock"]["again"] = True                  # the beat before was not where this pass began
     if new:
         passes.append([number, pos, pos])
     else:
@@ -421,6 +429,9 @@ class Monitor:
                 d["good_status"] = st
         # when its state last changed (as when it started), bench time
         st["since"] = previous.get("since", now) if previous.get("state") == st["state"] else now
+        # how many times it loaded a track, the same one again included
+        unloaded = ("no track", "loading")
+        st["loads"] = previous.get("loads", 0) + (st["state"] in unloaded and previous.get("state") not in unloaded)
         # started from a stop: a beat from before it (the previous play or CUE hold) is not where it is now
         if previous.get("state") not in MOVING and st["state"] in MOVING:
             if d.get("phase") and d["phase"][0] < previous.get("seen", 0):
@@ -431,6 +442,8 @@ class Monitor:
                 float(stands) if stands is not None and previous.get("state") == "cued" else None)
         elif st["state"] not in MOVING:
             d["start_from"] = None
+            if d.get("clock"):
+                d["clock"]["stopped"] = True        # its next beat begins a pass, however near it is
         if d["ours"]:
             d["status"] = st
         else:

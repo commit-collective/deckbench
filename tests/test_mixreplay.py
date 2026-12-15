@@ -6,6 +6,7 @@ import types
 import unittest
 
 from deckbench import mixreplay
+from deckbench.mixrecord import mark_of
 from deckbench.mixreplay import Performance
 from deckbench.protocols.monitor import count_beat
 from deckbench.scenario import RECORD_MIX, Scenario, ScenarioError
@@ -146,6 +147,15 @@ class Passes(unittest.TestCase):
         played = [[1, 1, 16], [2, 2, 16], [3, 1, 9]]        # a first beat may be heard one late after a jump
         self.assertIsNone(Performance.first_wrong(self.ROWS, played, True, 30.0))
 
+    def test_a_pass_begun_a_beat_early_or_counted_otherwise_is_said(self):
+        self.assertEqual(Performance.first_wrong(self.ROWS, [[1, 16, 31]], True, 30.0),
+                         "pass 1 began on beat 16, not 1 as recorded")
+        rows = [[1, 1, 16, 10.0], [3, 1, 16, 18.0]]
+        self.assertEqual(Performance.first_wrong(rows, [[1, 1, 16], [2, 1, 16]], True, 30.0),
+                         "pass 3, from beat 1, came as pass 2")
+        early = [[1, 1, 16, 10.0], [2, 5, 16, 18.0]]
+        self.assertIsNotNone(Performance.first_wrong(early, [[1, 1, 16], [2, 4, 16]], False, 30.0))
+
     def test_a_loop_a_bar_too_long_is_said(self):
         played = [[1, 1, 20], [2, 1, 20]]
         self.assertEqual(Performance.first_wrong(self.ROWS, played, True, 30.0),
@@ -197,6 +207,65 @@ class Counting(unittest.TestCase):
         count_beat(d, 3, 128.0, 10.0 + period, dict(self.ST, rbid=8))
         self.assertEqual([list(p) for p in d["passes"]], [[1, 0, 1], [2, 2, 2], [3, 3, 3]])
 
+    def test_a_short_stop_starts_another_pass(self):
+        period = 60 / 128
+        d = {}
+        count_beat(d, 0, 128.0, 0.0, self.ST)
+        d["clock"]["stopped"] = True                    # as the monitor marks it when a status says stopped
+        count_beat(d, 1, 128.0, period, self.ST)
+        self.assertEqual([list(p) for p in d["passes"]], [[1, 0, 0], [2, 1, 1]])
+
+    def test_a_starts_first_beat_from_where_it_stood_is_not_a_pass(self):
+        period = 60 / 128
+        d = {}
+        count_beat(d, 0, 128.0, 0.0, self.ST)
+        d["clock"]["stopped"] = True
+        beats = [(40, 5.0), (10, 5.0 + period), (11, 5.0 + 2 * period)]
+        for pos, now in beats:
+            count_beat(d, pos, 128.0, now, self.ST)
+        self.assertEqual([list(p) for p in d["passes"]], [[1, 0, 0], [2, 10, 11]])
+
+
+class Marks(unittest.TestCase):
+    """Where a recorded press goes in the music, from the beats the players sent."""
+    PERIOD = 60 / 128
+
+    def clocks(self, first_pos, start, count, number=1, master=True):
+        return [(start + k * self.PERIOD, first_pos + k, 128.0, number, master) for k in range(count)]
+
+    def test_a_synced_start_is_on_the_beat_its_own_beats_show(self):
+        players = {2: {"clocks": self.clocks(120, 0.0, 16)},
+                   1: {"clocks": self.clocks(1, 9 * self.PERIOD + 0.005, 4, master=False)}}
+        shown = 8 * self.PERIOD - 0.07                  # the status says playing before the beat it starts on
+        mark = mark_of(players, 1, shown, beat=True, ref=2, start=0)
+        self.assertAlmostEqual(mark.pop("_down"), 7.75 * self.PERIOD)
+        self.assertEqual(mark, {"player": 2, "pass": 1, "track_beat": 129, "offset_ms": -round(self.PERIOD / 4 * 1000)})
+
+    def test_a_mark_is_never_on_a_beat_its_pass_did_not_play(self):
+        players = {1: {"clocks": self.clocks(1, 1.0, 4, master=False)}, 2: {"clocks": self.clocks(100, 0.0, 16)}}
+        mark = mark_of(players, 1, 1.3, stood=1)        # paused in beat 1, though its pass began on beat 2
+        self.assertEqual(mark["player"], 2)
+
+
+class Failures(unittest.TestCase):
+    def test_a_worker_that_raises_is_reported_and_ends_the_replay(self):
+        world = Players()
+
+        def broken(name, step):
+            raise RuntimeError("no socket")
+        world.protocol_action = broken
+        results = take([press(1, 0.0), press(1, 0.1)]).run(world)
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0][1])
+        self.assertIn("the replay failed on it: RuntimeError: no socket", results[0][2])
+
+    def test_a_check_stops_when_the_run_ends(self):
+        began = time.time()
+        ok, message = Scenario.wait_for(lambda: {"play": False}, {"play": True}, 5.0, cancel=lambda: True)
+        self.assertFalse(ok)
+        self.assertIn("not checked", message)
+        self.assertLess(time.time() - began, 1.0)
+
 
 class Checks(unittest.TestCase):
     def test_a_mark_is_a_players_beat_of_a_pass_on_a_press(self):
@@ -209,6 +278,30 @@ class Checks(unittest.TestCase):
                 take([bad])
         with self.assertRaises(ScenarioError):
             Scenario({"name": "x", "steps": [good]})          # a mark needs the scenario's performance
+
+    def test_a_take_with_impossible_values_is_refused(self):
+        good = press(1, 1.0, (1, 1, 5, -50))
+        for steps, passes, performance in (
+                ([dict(good, mark=dict(good["mark"], offset_ms=float("nan")))], {}, 0),
+                ([dict(good, mark=dict(good["mark"], offset_ms=True))], {}, 0),
+                ([dict(good, expect={"match": {"play": True}, "within": "soon"})], {}, 0),
+                ([good], {"one": [[1, 1, 16, 0.0]]}, 0),
+                ([good], {"1": [[1, 1, 16]]}, 0),
+                ([good], {"1": [[0, 1, 16, 0.0]]}, 0),
+                ([good], {"1": [[1, 1, 16, float("nan")]]}, 0),
+                ([{"at": 0, "do": "log", "text": "x"}], {"1": [[1, 1, 16, 0.0]]}, None),
+                ([good], {}, 2.0),                              # a mark before the performance
+                ([dict(press(1, 1.0), on_beat={"player": 1})], {}, 0),
+                ([{"do": "log", "text": "x"}], {}, 0)):         # no `at`
+            data = {"name": "x", "record_mix": RECORD_MIX, "steps": steps, "passes": passes}
+            if performance is not None:
+                data["performance"] = performance
+            with self.subTest(data=data), self.assertRaises(ScenarioError):
+                Scenario(data)
+
+    def test_a_runs_results_are_its_steps_checks_and_passes(self):
+        steps = [press(1, 1.0, (1, 1, 5, -50), expect={"match": {"play": True}}), press(1, 2.0)]
+        self.assertEqual(take(steps, {"1": [[1, 1, 16, 0.0]]}).results(), 4)
 
 
 if __name__ == "__main__":

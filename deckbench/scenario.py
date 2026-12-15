@@ -63,8 +63,8 @@ A hot cue press (`hot-cue-N`, `hot-cue-delete-N`) can have a `guard`, what that 
 (true: the player is not playing), and nothing else: a scenario with another key in a guard is refused. The pad must
 hold a hot cue. The pad is the button's. The bench reads
 the pad's cue list when the step's time comes, before it waits for its beat, and checks it all again right before the
-button goes down. For a recall, that read stands for the pad once and for 5 seconds, and only the track and transport
-are checked again: a read older than that refuses the press. A guarded delete is done only once a cue list read after it shows the pad empty. A
+button goes down. For a recall, that read stands for that one press and for 5 seconds, and only the track and
+transport are checked again: a read older than that, or one before the player loaded a track, refuses the press. A guarded delete is done only once a cue list read after it shows the pad empty. A
 guard that does not hold fails the step, and a `required` one ends the scenario.
 
 A scenario Record Mix made says `record_mix`, the version of what it made (RECORD_MIX). One from another version is
@@ -90,6 +90,7 @@ skipped, not failed.
 `unit` can fail.
 """
 import json
+import math
 import threading
 import time
 
@@ -103,6 +104,14 @@ REQUIRES = ("unit", "adapter")
 GUARD_NEEDS = {"source", "slot", "rbid", "pad"}
 GUARD_KEYS = GUARD_NEEDS | {"ms", "loop", "stopped"}     # a guard with another key is refused, never half checked
 RECORD_MIX = 5                  # what Record Mix makes now: a scenario of another version is not run
+
+
+def pass_row(row):
+    """Whether `row` is a row of a scenario's `passes`: [pass, first beat, beats or None, at]."""
+    whole = lambda value, least: isinstance(value, int) and not isinstance(value, bool) and value >= least
+    return (isinstance(row, list) and len(row) == 4 and whole(row[0], 1) and whole(row[1], 1)
+            and (row[2] is None or whole(row[2], 1)) and isinstance(row[3], (int, float))
+            and not isinstance(row[3], bool) and math.isfinite(row[3]) and row[3] >= 0)
 
 
 class ScenarioError(ValueError):
@@ -133,11 +142,24 @@ class Scenario:
                 number(self.performance, 0, 86400)
         except ValueError as error:
             raise ScenarioError("performance: %s" % error) from error
-        if self.performance is None and any("mark" in s or "expect" in s for s in self.steps):
-            raise ScenarioError("%s: a step with a mark or an expect needs the scenario's performance" % self.name)
-        if not isinstance(self.passes, dict) or not all(isinstance(rows, list) and all(
-                isinstance(row, list) and len(row) == 4 for row in rows) for rows in self.passes.values()):
-            raise ScenarioError("%s: passes are, by player, [pass, first beat, beats, at] rows" % self.name)
+        if self.performance is None and (self.passes or any("mark" in s or "expect" in s for s in self.steps)):
+            raise ScenarioError("%s: a step with a mark or an expect, and passes, need the scenario's performance"
+                                % self.name)
+        if not isinstance(self.passes, dict) or not all(
+                key.isdigit() and int(key) >= 1 and isinstance(rows, list) and all(pass_row(row) for row in rows)
+                for key, rows in self.passes.items()):
+            raise ScenarioError("%s: passes are, by player number, [pass, first beat, beats or null, at] rows"
+                                % self.name)
+        if self.performance is not None:
+            start = float(self.performance)
+            for step in self.steps:
+                if "at" not in step:
+                    raise ScenarioError("step %r: each step of a performance has its `at`" % (step,))
+                if float(step["at"]) >= start and "on_beat" in step:
+                    raise ScenarioError("step %r: a step of the performance goes by its mark, not on_beat" % (step,))
+                if float(step["at"]) < start and ("mark" in step or "expect" in step):
+                    raise ScenarioError("step %r: a mark or an expect is for a step of the performance, from %g s"
+                                        % (step, start))
 
     @staticmethod
     def recorded(data):
@@ -154,6 +176,7 @@ class Scenario:
 
     @staticmethod
     def check(step):
+        """Raises ScenarioError if `step` is not one the bench can do."""
         do = step.get("do")
         if do not in ACTIONS:
             raise ScenarioError("step %r: no such action (%s)" % (step, ", ".join(ACTIONS)))
@@ -170,7 +193,8 @@ class Scenario:
                     if need not in step:
                         raise ScenarioError("step %r: %s needs %s" % (step, do, need))
         try:
-            for field, bounds in (("bpm", (1, 655.34)), ("seconds", (0, 86400)), ("at", (0, 86400))):
+            for field, bounds in (("bpm", (1, 655.34)), ("seconds", (0, 86400)), ("at", (0, 86400)),
+                                  ("within", (0, 86400)), ("for", (0, 86400))):
                 if field in step:
                     number(step[field], *bounds)
         except ValueError as error:
@@ -203,7 +227,8 @@ class Scenario:
             if (do != "player" or "press" not in step or not isinstance(mark, dict)
                     or set(mark) != {"player", "pass", "track_beat", "offset_ms"} or not whole("player", 1)
                     or not whole("pass", 1) or not whole("track_beat", 1)
-                    or not isinstance(mark["offset_ms"], (int, float)) or abs(mark["offset_ms"]) > 10000):
+                    or not isinstance(mark["offset_ms"], (int, float)) or isinstance(mark["offset_ms"], bool)
+                    or not math.isfinite(mark["offset_ms"]) or abs(mark["offset_ms"]) > 10000):
                 raise ScenarioError("step %r: mark is {player, pass, track_beat, offset_ms}, on a player's press"
                                     % (step,))
         expect = step.get("expect")
@@ -278,6 +303,8 @@ class Scenario:
                 sleep(min(wait, 0.2))
             began_step = time.time()
             if step.get("do") == "player" and "guard" in step:     # its pad read before its beat, not on it
+                from .mixreplay import READS
+                step = dict(step, _read=next(READS))            # that read stands for this press alone
                 ok, message = world.protocol_action("player_guard", step)
                 if not ok:
                     report(step, False, message)
@@ -363,32 +390,41 @@ class Scenario:
             sleep(0.1)
 
     @staticmethod
-    def wait_for(read, match, within, hold=0.0, clock=time.time, sleep=time.sleep):
+    def wait_for(read, match, within, hold=0.0, clock=time.time, sleep=time.sleep, cancel=None):
         """Waits until `read()` (a dict) matches, for `within` seconds, and then, if `hold`, for that long more.
-        (True, message) or (False, what is wrong)."""
+        (True, message) or (False, what is wrong). It stops when `cancel()` is true."""
         end = clock() + within
         state = read()
         while not matches(state, match):
             if clock() >= end:
                 return False, "within %g s: %s" % (within, explain(state, match))
+            if cancel and cancel():
+                return False, "not checked: the run ended"
             sleep(0.05)
             state = read()
         began = clock()
         while clock() - began < hold:
+            if cancel and cancel():
+                return False, "not checked: the run ended"
             sleep(0.05)
             state = read()
             if not matches(state, match):
                 return False, "held %.1f of %g s: %s" % (clock() - began, hold, explain(state, match))
         return True, "after %.2f s" % (clock() - (end - within)) if not hold else "held %g s" % hold
 
+    def results(self):
+        """How many results a run reports when all goes well: one for each step, one for each check of what a press
+        did (`expect`) and one for each player's passes."""
+        return len(self.steps) + sum("expect" in s for s in self.steps) + len(self.passes or {})
+
     @staticmethod
     def describe(step):
         """A step in a few words, for a list."""
-        extra = ", ".join("%s=%s" % (k, v) for k, v in step.items() if k not in ("at", "do", "deck"))
+        extra = ", ".join("%s=%s" % (k, v) for k, v in step.items() if k not in ("at", "do", "deck") and k[:1] != "_")
         return "%s%s%s" % (step["do"], " deck %s" % step["deck"] if "deck" in step else "", " (%s)" % extra if extra else "")
 
     @staticmethod
-    def do(world, step, first_event=0):
+    def do(world, step, first_event=0, cancel=None):
         do = step["do"]
         if "when" in step and not matches(world.unit_state(), step["when"]):
             return True, "(not done: %s)" % (explain(world.unit_state(), step["when"]) or "the condition does not hold")
@@ -440,7 +476,7 @@ class Scenario:
             return world.protocol_action("player", step)
         elif do == "expect_player":
             return Scenario.wait_for(lambda: world.player_state(int(step["player"])), step["match"],
-                                     float(step.get("within", 5)), float(step.get("for", 0)))
+                                     float(step.get("within", 5)), float(step.get("for", 0)), cancel=cancel)
         elif do == "unit":
             if "press" in step:
                 return world.press_unit(control=step["press"])
@@ -448,14 +484,16 @@ class Scenario:
                 return world.press_unit(line=step["send"])
             return False, "unit needs press or send"
         elif do == "expect_unit":
-            return Scenario.wait_for(world.unit_state, step["match"], float(step.get("within", 5)), float(step.get("for", 0)))
+            return Scenario.wait_for(world.unit_state, step["match"], float(step.get("within", 5)),
+                                     float(step.get("for", 0)), cancel=cancel)
         elif do == "expect_deck":
             def read():
                 state = {}
                 snap = world.snapshot()["decks"].get(str(step["deck"]), {})
                 state.update(snap)
                 return state
-            return Scenario.wait_for(read, step["match"], float(step.get("within", 2)), float(step.get("for", 0)))
+            return Scenario.wait_for(read, step["match"], float(step.get("within", 2)), float(step.get("for", 0)),
+                                     cancel=cancel)
         elif do == "expect":
             found = world.events.wait(step["event"], float(step.get("within", 5)), first_event, **step.get("match", {}))
             if not found:
@@ -482,7 +520,7 @@ class Runner:
             if self.state["running"]:
                 raise RuntimeError("a scenario is playing")
             self.stopping = False
-            self.state = {"running": True, "name": scenario.name, "total": len(scenario.steps), "results": [],
+            self.state = {"running": True, "name": scenario.name, "total": scenario.results(), "results": [],
                           "failed": 0, "stopped": False, "skipped": None}
         self.thread = threading.Thread(target=self._play, args=(scenario,), daemon=True)
         self.thread.start()

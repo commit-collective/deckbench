@@ -156,10 +156,10 @@ class Recording(unittest.TestCase):
             (10.5, 1, "master"),
             (13.2, 1, "hot-cue-1"),                                # each track starts from a hot cue
             (17.2, 2, "load 205"),
-            (20.2, 2, "sync-on"),
-            (21.2, 2, "hot-cue-1"),
-            (23.2, 2, "master"),
-            (24.2, 1, "cue")])
+            (20.1, 2, "sync-on"),                                  # a press at its button, the status's lag before
+            (20.85, 2, "hot-cue-1"),                               # a quarter beat before the beat it started on
+            (23.1, 2, "master"),
+            (24.1, 1, "cue")])
         starts = [x for x in scenario["steps"] if x.get("press") == "hot-cue-1"]
         self.assertNotIn("mark", starts[0])                          # player 1 started with no player playing
         self.assertEqual(starts[1]["mark"], {"player": 1, "pass": 1, "track_beat": 18,      # on player 1's beat,
@@ -726,7 +726,7 @@ class Safety(unittest.TestCase):
                 patch("deckbench.waveforms.read_track_cues", side_effect=reply):
             self.assertIsNone(net.read_pad(device, 8))
             self.assertFalse(net.guarded(device, "hot-cue-8", {**guard, "stopped": True})[0])
-            got, message = net.guarded_press(device, "hot-cue-delete-8", guard, lambda *a, **k: (202, {}))
+            got, message = net.guarded_press(device, "hot-cue-delete-8", {"guard": guard}, lambda *a, **k: (202, {}))
             self.assertEqual((got, "not cleared" in message), (False, True))
 
     def test_a_cue_before_the_first_beat_is_checked_by_its_track(self):
@@ -800,6 +800,37 @@ class Guards(unittest.TestCase):
             return 202, {"sent": True}
         return api
 
+    def test_a_pad_read_stands_only_for_its_own_press_and_load(self):
+        cues, sent = [{"slot": 8, "ms": 30464, "loop": False}], []
+        net = self.net(cues)
+        net.control_devices = lambda: [self.device]
+        net.read_pad = lambda device, pad: None                 # any read now is not there
+        net.guard_reads.clear()
+        read = {"player": 2, "press": "hot-cue-8", "guard": self.guard, "_read": 1}
+        net.guard_reads[net.guard_key(2, "hot-cue-8", read)] = time.monotonic(), None
+        got, _ = net.guarded_press(self.device, "hot-cue-8", dict(read, _read=2), self.api(sent))
+        self.assertFalse(got)                                   # another press: it reads the pad itself
+        loaded = dict(self.device, status=dict(self.device["status"], loads=1))
+        net.control_devices = lambda: [loaded]
+        got, message = net.guarded_press(self.device, "hot-cue-8", read, self.api(sent))
+        self.assertFalse(got)
+        self.assertIn("loaded a track since", message)          # the same track loaded again since the read
+        net.guard_reads[net.guard_key(2, "hot-cue-8", read)] = time.monotonic(), None
+        net.forget_guards(2)                                    # the bench pressed or loaded on it
+        self.assertEqual(net.guard_reads, {})
+
+    def test_a_press_whose_time_passed_is_not_sent(self):
+        sent = []
+        net = self.net([])
+        net.control_devices = lambda: [self.device]
+        late = {"guard": self.guard, "_until": time.time() - 0.2}
+        net.guard_reads[net.guard_key(2, "hot-cue-8", late)] = time.monotonic(), None
+        got, message = net.guarded_press(self.device, "hot-cue-8", late, self.api(sent))
+        self.assertFalse(got)
+        self.assertIn("missed, not pressed", message)
+        self.assertEqual(len(sent), 2)                          # the connect and the disconnect
+        self.assertIsNone(Prolink.too_late({"_until": time.time() + 1}))
+
     def test_a_take_of_another_record_mix_version_is_not_run(self):
         recall = {"at": 1, "do": "player", "player": 2, "press": "hot-cue-2", "inferred": True}     # no guard at all
         old = [{"name": "take", "steps": [recall]}, {"name": "take", "record_mix": RECORD_MIX - 1, "steps": [recall]},
@@ -835,7 +866,7 @@ class Guards(unittest.TestCase):
         cues, sent = [], []
         net = self.net(cues)
         net.control_devices = lambda: [self.device]
-        got, message = net.guarded_press(self.device, "hot-cue-8", self.guard, self.api(sent))
+        got, message = net.guarded_press(self.device, "hot-cue-8", {"guard": self.guard}, self.api(sent))
         self.assertFalse(got)
         self.assertIn("does not hold", message)
         self.assertEqual(len(sent), 2)                          # the connect and the disconnect, no button
@@ -846,7 +877,7 @@ class Guards(unittest.TestCase):
         net.control_devices = lambda: [self.device]
         self.assertTrue(net.guard_check({"player": 2, "press": "hot-cue-8", "guard": self.guard})[0])
         net.read_pad = lambda device, pad: self.fail("read again")
-        got, _ = net.guarded_press(self.device, "hot-cue-8", self.guard, self.api(sent))
+        got, _ = net.guarded_press(self.device, "hot-cue-8", {"guard": self.guard}, self.api(sent))
         self.assertTrue(got)                                    # the track and transport only, from the status
         self.assertEqual(len(sent), 4)
         net = self.net(cues)
@@ -855,14 +886,14 @@ class Guards(unittest.TestCase):
         later = time.monotonic() + net.GUARD_FRESH + 0.5
         sent.clear()
         with patch("deckbench.protocols.prolink.time.monotonic", lambda: later):
-            got, message = net.guarded_press(self.device, "hot-cue-8", self.guard, self.api(sent))
+            got, message = net.guarded_press(self.device, "hot-cue-8", {"guard": self.guard}, self.api(sent))
         self.assertFalse(got)
         self.assertIn("more than 5 s", message)
         self.assertEqual(len(sent), 2)
         loaded = dict(self.device, status=dict(self.device["status"], rbid=100))
         self.assertTrue(net.guard_check({"player": 2, "press": "hot-cue-8", "guard": self.guard})[0])
         net.control_devices = lambda: [loaded]
-        got, message = net.guarded_press(self.device, "hot-cue-8", self.guard, self.api(sent))
+        got, message = net.guarded_press(self.device, "hot-cue-8", {"guard": self.guard}, self.api(sent))
         self.assertFalse(got)
         self.assertIn("another track", message)
 
@@ -875,7 +906,7 @@ class Guards(unittest.TestCase):
             devices[:] = [loaded]
             return [{"slot": 8, "ms": 30464, "loop": False}]
         net.read_pad = read_pad
-        got, message = net.guarded_press(self.device, "hot-cue-8", self.guard, self.api(sent))
+        got, message = net.guarded_press(self.device, "hot-cue-8", {"guard": self.guard}, self.api(sent))
         self.assertFalse(got)
         self.assertEqual(len(sent), 2)                          # the connect and the disconnect, no button
 
@@ -911,7 +942,7 @@ class Guards(unittest.TestCase):
                 net.CLEAR_WAIT = 0.2
                 lists = iter([[cue], after, after, after])
                 net.read_pad = lambda device, pad: next(lists)
-                got, message = net.guarded_press(self.device, "hot-cue-delete-8", self.guard, api)
+                got, message = net.guarded_press(self.device, "hot-cue-delete-8", {"guard": self.guard}, api)
                 self.assertEqual(got, ok, message)
                 self.assertIn("cleared" if ok else "not cleared", message)
 
@@ -919,7 +950,7 @@ class Guards(unittest.TestCase):
         sent = []
         net = self.net([{"slot": 8, "ms": 30464, "loop": False}])
         net.control_devices = lambda: [{"number": 2, "online": True, "status": dict(self.device["status"], rbid=100)}]
-        got, _ = net.guarded_press(self.device, "hot-cue-delete-8", self.guard, self.api(sent))
+        got, _ = net.guarded_press(self.device, "hot-cue-delete-8", {"guard": self.guard}, self.api(sent))
         self.assertEqual((got, len(sent)), (False, 2))          # the connect and the disconnect, no button
 
     def test_a_guarded_step_reads_its_pad_before_it_waits_for_its_beat(self):

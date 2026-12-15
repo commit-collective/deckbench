@@ -6,16 +6,19 @@ A press with a `mark` goes down `offset_ms` from beat `track_beat` of pass `pass
 passes counted as the recording counted them (monitor.count_beat). Passes are counted from the start of the
 performance: the first a player plays is 1. The time of the press is worked out again from that player's latest beat
 until it goes, so a replay that runs late or early still presses in the music. A press that cannot go down within
-LATE of its place, or whose player has gone on to a later pass, is missed: it fails and is not pressed.
+LATE of its place, or whose player has gone on to a later pass, is missed: it fails and is not pressed. The bench
+checks that time once more right before the button goes down (`_until`).
 
 Each player has a worker that does its steps one after the other, and the workers run side by side: presses on one
 beat to two players go together. A step without a mark (a load, a log, an expectation, a press done while no player
-played) is done at its time by the wall clock, moved by how far the last press with a mark went from its own.
+played) is done at its time by the wall clock, moved by how far the latest press with a mark in the recording went
+from its own `at`. A step that raises fails and ends the replay.
 
 What a press must have done (`expect`) is checked after it while the next steps go on. A required step that fails
-ends the replay. At the end, the passes each player played are checked against the recording's (`passes`): where
-each began, to a beat, and where each ended.
+ends the replay. At the end, the passes each player played are checked against the recording's (`passes`): their
+numbers, where each began (on its beat, or one late after a jump) and where each ended.
 """
+import itertools
 import threading
 import time
 
@@ -27,6 +30,7 @@ GUARD_AHEAD = 2.0       # seconds before its press a hot cue pad is read (it sta
 LOST = 10.0             # seconds past its time by the wall clock a press waits for its player to come to its pass
 STALE = 0.1             # seconds after a beat and a half without a beat when a player is no longer playing
 TICK = 0.02             # seconds between looks at a player's beats while a press waits
+READS = itertools.count(1)  # the token of a guarded press: the pad read for it stands for it alone
 
 
 class Performance:
@@ -35,7 +39,8 @@ class Performance:
         self.clock, self.sleep, self.cancel = clock, sleep, cancel
         self.lock = threading.Lock()
         self.ended = False          # a required step failed
-        self.shift = 0.0            # seconds the last press with a mark went from its time by the wall clock
+        self.shift = 0.0            # seconds the latest press with a mark went from its time by the wall clock
+        self.shift_at = None        # that press's `at`
         self.zero = 0.0             # the wall time of a step's `at` 0
         self.base = {}              # player: its pass when the performance began
         self.checks = []            # the threads that check what the presses did
@@ -66,26 +71,39 @@ class Performance:
             self.check_passes(max((float(s["at"]) for s in steps), default=offset))
 
     def lane(self, steps):
-        for step in steps:
-            if self.stopped():
-                return
-            if step.get("mark"):
-                self.musical(step)
-            elif self.wait_until(self.zero + float(step["at"]) + self.shift - (LEAD if "press" in step else 0)):
-                if "guard" in step and not self.guard(step):
+        step = None
+        try:
+            for step in steps:
+                if self.stopped():
+                    return
+                if step.get("mark"):
+                    self.musical(step)
                     continue
-                ok, message = self.scenario.do(self.world, step, self.first_event)
-                self.done(step, ok, message)
+                lead = LEAD if "press" in step else 0.0
+                if self.wait_until(lambda: self.zero + float(step["at"]) + self.shift - lead):
+                    sent = dict(step, _read=next(READS)) if "guard" in step else step
+                    if "guard" in step and not self.guard(sent):
+                        continue
+                    ok, message = self.scenario.do(self.world, sent, self.first_event, self.stopped)
+                    self.done(step, ok, message)
+        except Exception as error:                      # a worker that dies must not leave the replay half done
+            self.failed(step, error)
+
+    def failed(self, step, error):
+        """A worker's step that raised: reported failed, and the replay ends."""
+        self.ended = True
+        self.report(step or {"at": 0, "do": "log", "text": "replay"}, False,
+                    "the replay failed on it: %s: %s" % (type(error).__name__, error))
 
     def wait_until(self, when):
-        """Waits until wall time `when`: False if the replay ended first."""
+        """Waits until wall time `when()`, worked out again at each look: False if the replay ended first."""
         while True:
             if self.stopped():
                 return False
-            left = when - self.clock()
+            left = when() - self.clock()
             if left <= 0:
                 return True
-            self.sleep(min(left, 0.2))
+            self.sleep(min(left, TICK * 5))
 
     def place(self, mark):
         """Where `mark` is now: ("at", wall time of its button), ("wait", why) or ("missed", why)."""
@@ -106,13 +124,14 @@ class Performance:
     def musical(self, step):
         """A press at its mark, its time worked out again from its player's beats until it goes."""
         mark, read = step["mark"], "guard" not in step
+        sent = dict(step, _read=next(READS))
         where = "beat %d of pass %d of player %d" % (mark["track_beat"], mark["pass"], mark["player"])
-        latest = self.zero + float(step["at"]) + self.shift + LOST
         while True:
             if self.stopped():
                 return
             state, value = self.place(mark)
             now = self.clock()
+            latest = self.zero + float(step["at"]) + self.shift + LOST
             if state == "missed" or state == "wait" and now > latest:
                 return self.done(step, False, "missed, not pressed: it goes on %s, and %s" % (where, value))
             if state == "wait":
@@ -120,7 +139,7 @@ class Performance:
                 continue
             if not read and value - now <= GUARD_AHEAD:
                 read = True
-                if not self.guard(step):
+                if not self.guard(sent):
                     return
                 continue
             start = value - LEAD
@@ -131,10 +150,12 @@ class Performance:
                 break
             left = start - now
             self.sleep(min(left, TICK) if left > TICK + 0.005 else left)
-        with self.lock:
-            self.shift = value - mark["offset_ms"] / 1000.0 - (self.zero + float(step["at"]))
+        with self.lock:                     # the latest press in the recording sets it, whichever worker is first
+            if self.shift_at is None or float(step["at"]) >= self.shift_at:
+                self.shift, self.shift_at = value - (self.zero + float(step["at"])), float(step["at"])
         called = self.clock()
-        ok, message = self.scenario.do(self.world, step, self.first_event)
+        sent["_until"] = value + LATE       # checked again right before the button goes down
+        ok, message = self.scenario.do(self.world, sent, self.first_event, self.stopped)
         down = self.world.button_down(int(step["player"])) if ok else None
         timed = "on %s" % where
         if down is not None and down >= called:
@@ -160,10 +181,13 @@ class Performance:
             thread.start()
 
     def expect(self, check, since):
-        ok, message = self.scenario.do(self.world, check, self.first_event)
-        if ok and check.get("phase_to"):
-            message += ". " + self.scenario.measure_phase(self.world, check, since, self.cancel)
-        self.done(check, ok, message)
+        try:
+            ok, message = self.scenario.do(self.world, check, self.first_event, self.stopped)
+            if ok and check.get("phase_to"):
+                message += ". " + self.scenario.measure_phase(self.world, check, since, self.stopped)
+            self.done(check, ok, message)
+        except Exception as error:
+            self.failed(check, error)
 
     def check_passes(self, last):
         """The passes each player played against the recording's: one result per player. `last` is the time of the
@@ -186,8 +210,10 @@ class Performance:
                 if began <= last:
                     return "pass %d, from beat %d, never came" % (number, first)
                 return None
-            _, start, end = played[i]
-            if abs(start - first) > 1:      # its first beat may be heard a beat late after a jump
+            came, start, end = played[i]
+            if came != number:
+                return "pass %d, from beat %d, came as pass %d" % (number, first, came)
+            if not 0 <= start - first <= 1:     # its first beat may be heard a beat late after a jump, never early
                 return "pass %d began on beat %d, not %d as recorded" % (number, start, first)
             still = playing and i == len(played) - 1
             if beats is not None and (end != first + beats - 1 if not still else end > first + beats - 1):
