@@ -7,7 +7,8 @@ passes counted as the recording counted them (monitor.count_beat). Passes are co
 performance: the first a player plays is 1. The time of the press is worked out again from that player's latest beat
 until it goes, so a replay that runs late or early still presses in the music. A press that cannot go down within
 LATE of its place, or whose player has gone on to a later pass, is missed: it fails and is not pressed. The bench
-checks that time once more right before the button goes down (`_until`).
+checks that time once more right before the button goes down (`_until`), and holds the button until its place
+(`_at`) if the connect took less than LEAD.
 
 Each player has a worker that does its steps one after the other, and the workers run side by side: presses on one
 beat to two players go together. A step without a mark (a load, a log, an expectation, a press done while no player
@@ -16,7 +17,7 @@ from its own `at`. A step that raises fails and ends the replay.
 
 What a press must have done (`expect`) is checked after it while the next steps go on. A required step that fails
 ends the replay. At the end, the passes each player played are checked against the recording's (`passes`): their
-numbers, where each began (on its beat, or one late after a jump) and where each ended.
+numbers, where each began (within a beat: the first beat of a pass is not always sent) and where each ended.
 """
 import itertools
 import threading
@@ -24,7 +25,7 @@ import time
 
 from .protocols.transport import SETTLE
 
-LEAD = SETTLE + 0.03    # seconds from a press's call to its button going down: its connect and the wait after it
+LEAD = SETTLE + 0.03    # seconds from a press's call to its place: its connect, the wait after it and a margin
 LATE = 0.05             # seconds a press may go down after its place: any later, it is missed
 GUARD_AHEAD = 2.0       # seconds before its press a hot cue pad is read (it stands for Prolink.GUARD_FRESH)
 LOST = 10.0             # seconds past its time by the wall clock a press waits for its player to come to its pass
@@ -157,7 +158,7 @@ class Performance:
             if self.shift_at is None or float(step["at"]) >= self.shift_at:
                 self.shift, self.shift_at = value - (self.zero + float(step["at"])), float(step["at"])
         called = self.clock()
-        sent["_until"] = value + LATE       # both checked again right before the button goes down
+        sent["_at"], sent["_until"] = value, value + LATE       # the button waits for the first, the second is checked
         sent["_still"] = lambda: self.still(mark)
         ok, message = self.scenario.do(self.world, sent, self.first_event, self.stopped)
         down = self.world.button_down(int(step["player"])) if ok else None
@@ -230,7 +231,7 @@ class Performance:
             came, start, end = played[i]
             if came != number:
                 return "pass %d, from beat %d, came as pass %d" % (number, first, came)
-            if not 0 <= start - first <= 1:     # its first beat may be heard a beat late after a jump, never early
+            if abs(start - first) > 1:          # its first beat may be heard a beat late, in the recording or now
                 return "pass %d began on beat %d, not %d as recorded" % (number, start, first)
             still = playing and i == len(played) - 1
             if beats is not None and (end != first + beats - 1 if not still else end > first + beats - 1):

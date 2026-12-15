@@ -146,6 +146,8 @@ class Passes(unittest.TestCase):
     def test_the_passes_played_as_recorded(self):
         played = [[1, 1, 16], [2, 2, 16], [3, 1, 9]]        # a first beat may be heard one late after a jump
         self.assertIsNone(Performance.first_wrong(self.ROWS, played, True, 30.0))
+        late = [[1, 2, 16, 10.0]]                           # or one late in the recording, from a stop
+        self.assertIsNone(Performance.first_wrong(late, [[1, 1, 17]], False, 30.0))
 
     def test_a_pass_begun_a_beat_early_or_counted_otherwise_is_said(self):
         self.assertEqual(Performance.first_wrong(self.ROWS, [[1, 16, 31]], True, 30.0),

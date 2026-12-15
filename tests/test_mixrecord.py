@@ -851,7 +851,13 @@ class Guards(unittest.TestCase):
         self.assertFalse(got)
         self.assertIn("missed, not pressed", message)
         self.assertEqual(len(sent), 2)                          # the connect and the disconnect
-        self.assertIsNone(Prolink.too_late({"_until": time.time() + 1}))
+        self.assertIsNone(net.too_late({"_until": time.time() + 1}))
+
+    def test_a_press_waits_for_its_place_before_its_button(self):
+        net = self.net([])
+        at = time.time() + 0.05
+        self.assertIsNone(net.too_late({"_at": at, "_until": at + 0.05}))
+        self.assertGreaterEqual(time.time(), at)
 
     def test_a_take_of_another_record_mix_version_is_not_run(self):
         recall = {"at": 1, "do": "player", "player": 2, "press": "hot-cue-2", "inferred": True}     # no guard at all

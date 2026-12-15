@@ -2296,10 +2296,13 @@ class Prolink(Protocol):
             self.guard_reads[self.guard_key(number, str(params.get("press")), params)] = asked, loads, generation
         return ok, why
 
-    @staticmethod
-    def too_late(params):
+    def too_late(self, params):
         """Why a press must not go, right before its button: the replay's own check (`_still`, which says why not,
-        or None) refuses it, or its time (`_until`, time.time()) has passed. None if it may."""
+        or None) refuses it, or its time (`_until`, time.time()) has passed. None if it may. A press with a time to go
+        down (`_at`, time.time()) waits for it first, so the checks are of that moment."""
+        at = params.get("_at")
+        if at is not None and at > time.time():
+            self.runtime.stopping.wait(at - time.time())
         still = params.get("_still")
         why = still() if callable(still) else None
         if why:
