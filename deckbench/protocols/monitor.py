@@ -73,9 +73,9 @@ def count_beat(d, pos, bpm, now, st):
     place and its number. A beat lost right before a jump (a loop going round) is the last of the pass it ends: the
     new pass's first beat says so in "lost". A beat before the track's first (a status from before a start) is not
     counted. Recording and replay count them the same way, so a pass and a beat in it name the same moment of the
-    music in both."""
+    music in both. True if the beat was counted, False if it was not (said again, or before the track)."""
     if pos < 0:
-        return
+        return False
     track = (st.get("source"), st.get("slot"), st.get("rbid"))
     clock, new, again, lost = d.get("clock"), True, False, 0
     passes = d.setdefault("passes", collections.deque(maxlen=PASSES))
@@ -86,7 +86,7 @@ def count_beat(d, pos, bpm, now, st):
             expected = clock["pos"] + round(gap / period)
             if abs(pos - expected) < JUMP:
                 if expected == clock["pos"]:            # the same beat again
-                    return
+                    return False
                 pos, new = expected, False
             elif (passes and passes[-1][0] == clock["pass"] and passes[-1][1] == passes[-1][2] == clock["pos"]
                   and gap <= 1.5 * period + 0.1):
@@ -105,6 +105,7 @@ def count_beat(d, pos, bpm, now, st):
         passes.append([number, pos, pos])
     else:
         passes[-1][2] = pos
+    return True
 
 
 def follow_stop(d, previous, st, now):
@@ -528,7 +529,7 @@ class Monitor:
         d["name"] = d["name"] or text(data, 0x0B, 0x1F)
         d["number"] = d["number"] if d["number"] is not None else data[0x21]
         st = d["status"]
-        placed = False
+        placed = counted = False
         if 1 <= bar <= 4:
             pos = bar - 1.0
             good = d.get("good_status")
@@ -554,10 +555,10 @@ class Monitor:
             d["beat_since_status"] = True
             d["phase"], d["phase_seen"] = [now, pos, bpm], now
             if placed and not d["ours"]:
-                count_beat(d, pos, bpm, now, st)
+                counted = count_beat(d, pos, bpm, now, st)
             self.net.align_synced(d, now)
         if self.mix is not None and 1 <= bar <= 4 and not d["ours"] and not d["unit"]:
-            self.mix.beat(d["number"], bar, now, dict(d["clock"]) if placed else None)
+            self.mix.beat(d["number"], bar, now, dict(d["clock"]) if counted else None)
         return "%s #%d: beat %d of 4, %.1f BPM" % (d["name"] or "?", d["number"] if d["number"] is not None else 0, bar, bpm)
 
     # -- what the page is given --

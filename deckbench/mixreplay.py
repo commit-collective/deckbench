@@ -168,11 +168,13 @@ class Performance:
 
     def still(self, mark):
         """Why a marked press must not go after all, right before its button: the replay ended, or its player went
-        on to another pass. None if it may."""
+        on to another pass, or stopped. None if it may."""
         if self.stopped():
             return "not pressed: the replay ended"
         n = int(mark["player"])
         clock = self.world.player_clock(n) or {}
+        if not clock or clock.get("stopped"):
+            return "missed, not pressed: player %d stopped" % n
         if clock.get("pass") is not None and clock["pass"] - self.base.get(n, 0) != int(mark["pass"]):
             return "missed, not pressed: player %d went on to pass %d" % (n, clock["pass"] - self.base.get(n, 0))
         return None

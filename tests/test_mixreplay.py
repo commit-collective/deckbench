@@ -290,6 +290,13 @@ class Beats(unittest.TestCase):
         self.assertIsNone(Performance.still(self.performance(clock), self.MARK))
         self.assertIn("replay ended", Performance.still(self.performance(clock, stopped=True), self.MARK))
         self.assertIn("went on to pass 2", Performance.still(self.performance(dict(clock, **{"pass": 2})), self.MARK))
+        self.assertIn("player 2 stopped", Performance.still(self.performance(dict(clock, stopped=True)), self.MARK))
+
+    def test_only_a_counted_beat_is_a_beat(self):
+        d, period = {}, 60 / 128
+        self.assertFalse(count_beat(d, -1, 128.0, 0.0, Counting.ST))           # before the track
+        self.assertTrue(count_beat(d, 0, 128.0, period, Counting.ST))
+        self.assertFalse(count_beat(d, 0, 128.0, period + 0.002, Counting.ST))  # the same beat again
 
 
 class Failures(unittest.TestCase):
