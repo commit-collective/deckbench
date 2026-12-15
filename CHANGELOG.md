@@ -2,14 +2,14 @@
 
 Newest first. A release is a tagged commit.
 
-## Not yet released
+## v0.8.0
 
-A mix on the real players can be recorded and replayed on them, and the page has pads for three player models. A
-player's track title is read even when every player number from 1 to 4 is taken.
+Record a mix on the real players and replay it on them. The page has pads for three player models, and a player's
+track title is read even when every player number from 1 to 4 is taken.
 
 ### Compatibility changes
 
-- Listen plays what the sound port serves when the bench has one: the same decks, input and sound files, in the page's drums. A deck a mixer has off the air is still left out of Listen, but not of the sound port, which stays before the faders. Without a sound port, in the demo and on a phone that cannot stream, Listen keeps the page's own drums.
+- Listen plays what the sound port serves when the bench has one: the same decks, input and sound files, with the page's drum sounds. A deck a mixer has off the air is still left out of Listen, but not of the sound port, which stays before the faders. Without a sound port, in the demo and on a phone that cannot stream, Listen keeps the page's own drums.
 - The sound port's drum loop is now the page's drums (bass, drums, keys and wood block, a stereo place for each deck), not the old kick, hat and tick. A recording made from it sounds different.
 - The emulator's adapter is now `--adapter djs1000-emulator`, as its repository was renamed. `djs1000-emu` still works.
 
@@ -18,30 +18,36 @@ player's track title is read even when every player number from 1 to 4 is taken.
 - A deck with no sound file shows the waveform of its drums on its strip, on the deck's beat grid, in the demo too.
 - Cards of a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2 have hot cue recall and deletion, beat jumps, loops, Quantize and Slip.
 - The player waveform marks hot cues, memory cues and the deck cue. The card highlights occupied hot-cue pads.
-- STACK in the header, or `?view=stack`, shows every deck and player as a thin row. CARDS goes back.
+- STACK in the header, or `?view=stack`, shows each deck that is on and each player on the link as a thin row, to
+  watch them. Nothing in it can be pressed. CARDS goes back.
 - The Phone dialog can make a link that opens on the stacked view.
 - Simulated decks have quarter- and half-beat loops, and jumps of 1, 2, 4, 8 or 16 beats.
 
 ### Scenarios
 
 - RECORD MIX in the Scenario tab records what the real players do as a scenario that replays it on them.
+- The replay presses each button in time with the music. At the end it checks that every player played its loops and
+  jumps as recorded.
 - `python -m deckbench.mixrecord` makes a scenario from a capture. A capture holds no hot cues, so a take that
   starts from them comes out as a draft.
 - A recording keeps the pads pressed from Deckbench, and works out the beat jumps, hot cues and loops pressed on the
   three models.
 - Start every track from a hot cue: set one on an empty pad while the player is stopped, then start with that pad.
-  A track played right where it loaded needs none. Keep the players' auto cue setting the same for the replay.
-  A PLAY from the player's cue or from a pause cannot be replayed. A hot cue set during the take is read too.
-  A pad keeps one cue for the whole take, and a pad set from Deckbench makes the take a draft.
-- A replay presses MASTER and SYNC as they were when the take began. RUN and the setup check the pitch fader of the
-  tempo master and of a player without SYNC, within 0.05 %, and the replay checks it again where a player turned
-  SYNC off or became the master. A move of that fader during the take cannot be replayed.
-- What a recording cannot replay exactly is shown live, with the player, the time and what to do instead. Such a take
-  is kept as a draft, apart from the scenarios, and a replay refuses it.
-- A replay made by another version of Record Mix is not run. Record the take again.
+  A track played right where it loaded needs none.
+- On a player with pads, a PLAY from the player's cue or from a pause cannot be replayed.
+- Keep the players' auto cue setting the same for the replay.
+- Hot cues set on the player during the take are read too. A pad keeps one cue for the whole take.
+- A hot cue set from Deckbench makes the take a draft.
+- A replay presses MASTER and SYNC as they were when the take began.
+- RUN and the setup check the pitch fader of the tempo master and of a player without SYNC, within 0.05 %. The
+  replay checks it again where a player turned SYNC off or became the master.
+- A move of that pitch fader during the take makes the take a draft.
+- What a recording cannot replay is shown while it records, with the player, the time and what to do instead.
+  Such a take is kept as a draft, apart from the scenarios, and a replay refuses it.
 - `player` steps can press the pads of the three models.
-- Recording presses nothing on the players. The replay stops with a message if a pad no longer holds the hot cue
-  it recorded, and never sets one. Leave a player's pads and track alone while a replay runs on it.
+- Recording presses nothing on the players, and a replay never sets a hot cue.
+- The replay reads each hot cue pad shortly before pressing it, and stops with a message if the pad no longer holds
+  the recorded cue. Leave a player's pads and track alone while a replay runs on it.
 - A PLAY from one of the DJ's hot cues is replayed as that hot cue. A CDJ-3000's place is matched to it within 40 ms.
 - `only_if` makes a `player` step depend on the player's state.
 - `guard` makes a hot cue press depend on what that pad holds on the player, read shortly before the press.
@@ -52,8 +58,8 @@ player's track title is read even when every player number from 1 to 4 is taken.
 
 ### Observation and diagnostics
 
-- Read track info gets the title of a USB or SD track from the stick's rekordbox database when the bench has no
-  player 1 to 4 to ask as, or the player refuses it. Only the title then, not the artist or the key.
+- Read track info gets the title of a USB or SD track from the stick's rekordbox database when every player number
+  from 1 to 4 is taken, or the player refuses the request. It reads only the title then, not the artist or the key.
 
 ## v0.7.0
 
