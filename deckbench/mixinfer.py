@@ -126,7 +126,8 @@ class Follower:
         self.place = self.move = self.loop = None
         self.saved = None               # (start, length) of its last loop: what RELOOP takes up again
         self.since = 0.0                # when its place last moved by itself: a press is not put before it
-        self.offset = None              # how its bars lie on its beats
+        self.offset = None              # how its bars lie on its beats: two statuses in a row that agree
+        self.offset_seen = None         # what the last status said of it
         self.analysis = None            # {"grid", "cues"} of its track
         # landings to match once a cue list comes: (lo, hi, detail, loop, t). With `t`, one no cue of the list matched
         # at time t: only a list read after t tells, and one that does not match then stays unmatched
@@ -146,7 +147,7 @@ class Follower:
 
     def new_track(self):
         self.reset()
-        self.saved = self.analysis = self.offset = None
+        self.saved = self.analysis = self.offset = self.offset_seen = None
         self.unmatched_cues.clear()
 
     def learn(self, analysis, fresh=None):
@@ -227,8 +228,11 @@ class Follower:
             self.reset(t)
             return
         self.rate = bpm / 60.0
-        if st.get("bar"):
-            self.offset = (st["bar"] - beat) % 4
+        if st.get("bar"):       # a status in the middle of a change (its bar moved on, its beat not yet) is not taken
+            offset = (st["bar"] - beat) % 4
+            if offset == self.offset_seen:
+                self.offset = offset
+            self.offset_seen = offset
         looping, was = st["state"] == "looping", prev["state"] == "looping"
         if self.place is None:
             self.place, self.since = Place(beat, t), t
@@ -358,10 +362,13 @@ class Follower:
     def beat_of(self, place):
         """{"beat": its place in the bar} for a press within about a tenth of a beat of a beat, else {}."""
         n = round(place)
-        if abs(place - n) > 0.12 or self.offset is None:
+        grid = (self.analysis or {}).get("grid") or []
+        if abs(place - n) > 0.12 or (self.offset is None and not 0 <= n < len(grid)):
             return {}
-        # beats are counted from 1 in a status, from 0 here. `beat_s`: a beat's length, for a press sent before it
-        return {"beat": (n + self.offset) % 4 + 1, "beat_s": round(1.0 / self.rate, 3)}
+        # beats are counted from 1 in a status, from 0 here. The track's grid says its bars when it is known.
+        # `beat_s`: a beat's length, for a press sent before it
+        bar = grid[n][1] if 0 <= n < len(grid) else (n + self.offset) % 4 + 1
+        return {"beat": bar, "beat_s": round(1.0 / self.rate, 3)}
 
     # -- loops --
     def begin_loop(self, t):

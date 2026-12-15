@@ -151,6 +151,7 @@ class Recording(unittest.TestCase):
         self.assertNotIn("on_beat", starts[0])                       # player 1 started with no master playing
         self.assertEqual(starts[1]["on_beat"]["player"], 1)           # player 2 on player 1's beat
         self.assertIn(starts[1]["on_beat"]["beat"], (1, 2, 3, 4))
+        self.assertEqual(starts[1]["on_beat"]["early"], round((0.1 + 60 / 128 / 4) * 1000))  # before the beat
         load = next(s for s in scenario["steps"] if s.get("load") == 205)
         self.assertEqual((load["source"], load["slot"]), (1, "usb"))
         setup = [s for s in scenario["steps"] if s["do"] == "expect_player" and s["at"] == 0]

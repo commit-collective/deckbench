@@ -970,10 +970,13 @@ def match_button_status(events):
 
 
 def on_beat(at, step, on):
-    """(at, step) for an action, on the master's beat it was done on if `on` says one: sent half a bar early."""
+    """(at, step) for an action, on the master's beat it was done on if `on` says one: sent half a bar early. The
+    button goes down a quarter beat before the beat, as the DJ's did: a player that quantizes waits for it."""
     if not on:
         return (at, step)
-    step = dict(step, on_beat={"player": on["player"], "beat": on["beat"]}, send_at=round(max(0.0, at - 2 * on["period"]), 2))
+    early = round((player_transport.SETTLE + on["period"] / 4) * 1000)
+    step = dict(step, on_beat={"player": on["player"], "beat": on["beat"], "early": early},
+                send_at=round(max(0.0, at - 2 * on["period"]), 2))
     return (at, step)
 
 

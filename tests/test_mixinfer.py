@@ -301,6 +301,27 @@ class Loops(unittest.TestCase):
                 self.assertAlmostEqual(d.steps[0]["at"], 12 + out - 0.75, delta=0.3)
                 self.assertEqual(d.problems, [])
 
+    def test_a_status_half_changed_at_the_jump_back_does_not_move_the_bar(self):
+        for seed, bad in ((seed, bad) for seed in range(10) for bad in range(1, 8)):
+            with self.subTest(seed=seed, bad=bad):
+                d = Deck(seed, grid=False).play(0)
+                d.run((16 - d.pos) / RATE)
+                d.set_loop(16, 0)
+                d.pos = 0.0
+                packet, count = d.p.packet, [0]
+
+                def bar_ahead():
+                    data = bytearray(packet())
+                    count[0] += 1
+                    if count[0] == bad:             # its bar moved on, its beat not yet
+                        data[0xA6] = data[0xA6] % 4 + 1
+                    return bytes(data)
+                d.p.packet = bar_ahead
+                d.run(5)
+                d.stop()
+                self.assertEqual([s["press"] for s in d.steps], ["loop-out"])
+                self.assertEqual(d.steps[0]["on_beat"]["beat"], 1)
+
     def test_a_status_without_its_beat_in_a_loop_is_no_new_loop(self):
         for seed in SEEDS:
             with self.subTest(seed=seed):
