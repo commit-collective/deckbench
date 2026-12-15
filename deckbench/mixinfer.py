@@ -27,6 +27,7 @@ BEFORE = 0.3            # seconds a press is put before the loop's end that it m
 HEARD = 16              # beats of a loop kept, to tell a short one
 CUE_NEAR = 0.3          # beats a landing can be from its hot cue
 CUE_MS = 40             # milliseconds a place can be from its hot cue, where a CDJ-3000 says it exactly
+LATE_START = 0.45       # seconds a player's first statuses after PLAY may still say where it stood
 
 
 def grid_beat(grid, ms):
@@ -130,9 +131,11 @@ class Follower:
         self.unmatched_cues = []
         self.rate = 0.0
         self.press = (None, -10.0)      # the last press the bench sent, and when
+        self.starting = None            # (play detail, status before, status of) a start that said where it stood
 
     def reset(self, t=0.0, keep_loop=False):
         """Not playing on (stopped, another track, no beat count): what was being worked out is taken as it is."""
+        self.starting = None
         self.settle()
         if not keep_loop:
             self.end_loop()
@@ -208,6 +211,8 @@ class Follower:
         if moved or started_loop is not None:
             self.move = {"old": None, "new": self.place, "t": t, "prev_t": prev_t, "play": detail, "loop": None,
                          "started_loop": started_loop}
+        else:                           # a hot cue pressed while stopped: its first status may still say the old beat
+            self.starting = (detail, prev_t, t)
 
     def follow(self, prev, st, t, prev_t):
         """Two statuses in a row of the same track, both playing."""
@@ -231,10 +236,18 @@ class Follower:
         ended = self.add(t, "loop_end") if was and not looping else None
         if ended is not None and self.loop:
             self.loop["left"] = True
+        start, self.starting = self.starting, None
+        if start is not None and (t - start[2] > LATE_START or looping or was):
+            start = None
         if t - self.press[1] < BUTTON_STATUS_WINDOW:
             self.place, self.move, self.since = Place(beat, t), None, t
         elif self.place.fits(beat):
             self.place.narrow(beat)
+            self.starting = start               # where it stood, so far: it may still land
+        elif start is not None and self.move is None:
+            self.place = Place(beat, t)         # where that PLAY went: it landed there, not a jump after it
+            self.move = {"old": None, "new": self.place, "t": t, "prev_t": start[1], "play": start[0], "loop": None,
+                         "started_loop": None}
         else:
             old = self.place
             if self.move:               # the place it had narrowed to ends that move, and begins this one

@@ -306,6 +306,22 @@ class Recording(unittest.TestCase):
         s.wait(1, one)
         self.assertDraft(s.recorder.stop(), "player 2: was playing as its track loaded")
 
+    def test_a_hot_cue_from_a_memory_cue_whose_first_status_is_late_starts_with_it(self):
+        s = Session()
+        one = Player(2)
+        pads(s, one, [{"slot": 3, "ms": round(120 * 60000 / 128), "loop": False}])
+        one.track, one.state, one.beat = (2, 3, 99), "cued", 128     # at a memory cue on beat 128
+        s.hear(one)
+        s.wait(2, one)
+        one.state = "playing"                                       # hot cue C, its first status still on beat 128
+        s.now = round(s.now + 0.15, 3)
+        s.hear(one)
+        one.beat = 121
+        s.wait(2, one)
+        scenario = s.recorder.stop()
+        Scenario(scenario)
+        self.assertEqual([x for _, _, x in actions(scenario)], ["load 99", "hot-cue-3"])
+
     def scratched(self, cues, stood="cued"):
         """Loaded and cued, the jog scratched while stopped, then played from where it loaded: the scenario."""
         s = Session()
