@@ -807,7 +807,7 @@ class Guards(unittest.TestCase):
         net.read_pad = lambda device, pad: None                 # any read now is not there
         net.guard_reads.clear()
         read = {"player": 2, "press": "hot-cue-8", "guard": self.guard, "_read": 1}
-        net.guard_reads[net.guard_key(2, "hot-cue-8", read)] = time.monotonic(), None
+        net.guard_reads[net.guard_key(2, "hot-cue-8", read)] = time.monotonic(), None, 0
         got, _ = net.guarded_press(self.device, "hot-cue-8", dict(read, _read=2), self.api(sent))
         self.assertFalse(got)                                   # another press: it reads the pad itself
         loaded = dict(self.device, status=dict(self.device["status"], loads=1))
@@ -815,16 +815,38 @@ class Guards(unittest.TestCase):
         got, message = net.guarded_press(self.device, "hot-cue-8", read, self.api(sent))
         self.assertFalse(got)
         self.assertIn("loaded a track since", message)          # the same track loaded again since the read
-        net.guard_reads[net.guard_key(2, "hot-cue-8", read)] = time.monotonic(), None
+        net.guard_reads[net.guard_key(2, "hot-cue-8", read)] = time.monotonic(), None, 0
         net.forget_guards(2)                                    # the bench pressed or loaded on it
         self.assertEqual(net.guard_reads, {})
+
+    def test_a_command_since_the_read_drops_it(self):
+        sent, net = [], self.net([])
+        net.control_devices = lambda: [self.device]
+        read = {"guard": self.guard, "_read": 3}
+        net.guard_reads[net.guard_key(2, "hot-cue-8", read)] = time.monotonic(), None, 0
+        net.guard_gens[2] = 1                                   # a press a moment ago, its read already taken
+        got, message = net.guarded_press(self.device, "hot-cue-8", read, self.api(sent))
+        self.assertFalse(got)
+        self.assertIn("sent player 2 a command since", message)
+        net.control_devices = lambda: []                       # no such player: the command is refused
+        net.player_api(["player", "10.0.0.9", "command", "play-pause"], {"number": ["2"]})
+        self.assertEqual(net.guard_gens[2], 2)                  # once the command is done, whatever came of it
+
+    def test_the_replays_own_check_comes_last_before_the_button(self):
+        sent, net = [], self.net([])
+        net.control_devices = lambda: [self.device]
+        stop = {"guard": self.guard, "_read": 4, "_still": lambda: "not pressed: the replay ended"}
+        net.guard_reads[net.guard_key(2, "hot-cue-8", stop)] = time.monotonic(), None, 0
+        got, message = net.guarded_press(self.device, "hot-cue-8", stop, self.api(sent))
+        self.assertFalse(got)
+        self.assertEqual(message, "not pressed: the replay ended")
 
     def test_a_press_whose_time_passed_is_not_sent(self):
         sent = []
         net = self.net([])
         net.control_devices = lambda: [self.device]
         late = {"guard": self.guard, "_until": time.time() - 0.2}
-        net.guard_reads[net.guard_key(2, "hot-cue-8", late)] = time.monotonic(), None
+        net.guard_reads[net.guard_key(2, "hot-cue-8", late)] = time.monotonic(), None, 0
         got, message = net.guarded_press(self.device, "hot-cue-8", late, self.api(sent))
         self.assertFalse(got)
         self.assertIn("missed, not pressed", message)

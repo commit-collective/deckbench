@@ -56,6 +56,13 @@ JUMP = 1.5              # beats: a player's beat this far from where its count s
 PASSES = 512            # the passes of each player kept
 
 
+def lost_beats(gap, period):
+    """How many beats went unheard in `gap` seconds between two beats, when it is that many beats to within a quarter
+    of one, else 0: a jump between beats is not a lost beat."""
+    beats = round(gap / period)
+    return beats - 1 if beats > 1 and abs(gap / period - beats) < 0.25 else 0
+
+
 def count_beat(d, pos, bpm, now, st):
     """A player's beats, counted: `d["clock"]` is its last beat, {"t", "pos" (its beat of the track, from 0), "bpm",
     "pass", "master"}, and `d["passes"]` its passes, [pass, first pos, last pos]. A pass is a stretch it played on
@@ -63,10 +70,14 @@ def count_beat(d, pos, bpm, now, st):
     beats are counted, so a status in the middle of a change cannot move them. A beat that comes again right after
     the one before (as some players send after a jump) is not counted twice. A pass of one beat that a jump ends at
     once was a start's first beat, sent while the player still said where it stood: the pass that follows takes its
-    place and its number. Recording and replay count them the same way, so a pass and a beat in it name the same
-    moment of the music in both."""
+    place and its number. A beat lost right before a jump (a loop going round) is the last of the pass it ends: the
+    new pass's first beat says so in "lost". A beat before the track's first (a status from before a start) is not
+    counted. Recording and replay count them the same way, so a pass and a beat in it name the same moment of the
+    music in both."""
+    if pos < 0:
+        return
     track = (st.get("source"), st.get("slot"), st.get("rbid"))
-    clock, new, again = d.get("clock"), True, False
+    clock, new, again, lost = d.get("clock"), True, False, 0
     passes = d.setdefault("passes", collections.deque(maxlen=PASSES))
     if clock and clock["track"] == track and clock["bpm"] > 0 and not clock.get("stopped"):
         gap = now - clock["t"]
@@ -81,10 +92,15 @@ def count_beat(d, pos, bpm, now, st):
                   and gap <= 1.5 * period + 0.1):
                 passes.pop()                        # a start's first beat from where it stood: this one is the start
                 clock, again = dict(clock, **{"pass": clock["pass"] - 1}), True
+            elif passes and passes[-1][0] == clock["pass"]:
+                lost = lost_beats(gap, period)
+                passes[-1][2] += lost
     number = (clock["pass"] if clock else 0) + new
     d["clock"] = {"t": now, "pos": pos, "bpm": bpm, "pass": number, "track": track, "master": bool(st.get("master"))}
     if again:
         d["clock"]["again"] = True                  # the beat before was not where this pass began
+    if lost:
+        d["clock"]["lost"] = lost                   # beats the pass before played unheard at its end
     if new:
         passes.append([number, pos, pos])
     else:
@@ -429,9 +445,11 @@ class Monitor:
                 d["good_status"] = st
         # when its state last changed (as when it started), bench time
         st["since"] = previous.get("since", now) if previous.get("state") == st["state"] else now
-        # how many times it loaded a track, the same one again included
+        # how many times it loaded a track, the same one again included, or showed another track
         unloaded = ("no track", "loading")
-        st["loads"] = previous.get("loads", 0) + (st["state"] in unloaded and previous.get("state") not in unloaded)
+        track = lambda s: (s.get("source"), s.get("slot"), s.get("rbid"))
+        st["loads"] = previous.get("loads", 0) + (st["state"] in unloaded and previous.get("state") not in unloaded
+                                                  or bool(previous) and track(st) != track(previous))
         # started from a stop: a beat from before it (the previous play or CUE hold) is not where it is now
         if previous.get("state") not in MOVING and st["state"] in MOVING:
             if d.get("phase") and d["phase"][0] < previous.get("seen", 0):

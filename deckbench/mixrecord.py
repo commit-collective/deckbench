@@ -49,7 +49,7 @@ from .protocols import transport as player_transport
 from .protocols.monitor import model_title
 from .protocols.transport import BEAT_LOOPS, HOT_CUES, BEAT_JUMPS
 from .protocols.prolink import Prolink
-from .scenario import RECORD_MIX
+from .scenario import RECORD_MIX, Scenario, ScenarioError
 
 RUNNING = ("playing", "looping")
 HELD = ("cue playing",)     # held on CUE: it plays from its cue while held
@@ -279,6 +279,8 @@ class MixRecorder:
                     p["passes"] -= 1
                     p["clock_pass"] = None
                 if clock["pass"] != p.get("clock_pass"):
+                    if clock.get("lost") and p.get("passes"):   # the pass before played them unheard
+                        p.setdefault("lost", {})[p["passes"]] = clock["lost"]
                     p["clock_pass"], p["passes"] = clock["pass"], p.get("passes", 0) + 1
                 p.setdefault("clocks", []).append((now - self.began, clock["pos"], clock["bpm"], p["passes"],
                                                    clock["master"]))
@@ -505,6 +507,10 @@ class MixRecorder:
                 problems.append((t, text))
         stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(began if began else time.time()))
         scenario = build(players, events, name or "Mix recorded %s" % stamp, self.titles, now)
+        try:
+            Scenario(scenario)
+        except ScenarioError as error:          # what the bench would refuse to replay is no take
+            problems.append((now, "%s: the take does not hold together: %s" % (clock(now), error)))
         if problems:
             scenario = dict(scenario, name="Draft: " + scenario["name"], draft=True,
                             problems=[text for _, text in sorted(problems, key=lambda x: x[0])])
@@ -1047,8 +1053,10 @@ def mark_of(players, n, t, beat=False, ref=None, before=0.0, stood=None, start=N
             place = math.floor(pos)
             offset = (pos - place) * period
         down = t + (place - pos) * period + offset
-        first, start = next((at, b) for at, b, _, k, _ in players[m]["clocks"] if k == number)
-        if start <= place and first <= down - REACH:    # a beat of that pass, which the replay hears begin in time
+        beats = [(at, b) for at, b, _, k, _ in players[m]["clocks"] if k == number]
+        start, last = beats[0][1], beats[-1][1] + players[m].get("lost", {}).get(number, 0)
+        heard = beats[1][0] if len(beats) > 1 else math.inf     # the replay acts on a pass from its second beat
+        if start <= place <= last + 1 and heard <= down - REACH:    # a beat of that pass, heard in time
             return {"player": m, "pass": number, "track_beat": int(place) + 1, "offset_ms": round(offset * 1000),
                     "_down": down}
     return None
@@ -1057,10 +1065,10 @@ def mark_of(players, n, t, beat=False, ref=None, before=0.0, stood=None, start=N
 def passes_of(p, end, lead):
     """What player `p` played, pass by pass: [pass, its first beat of the track (from 1), its beats or None if it
     still played at `end`, when it began (seconds into the scenario)]. A replay is checked against it."""
-    out = {}
+    out, lost = {}, p.get("lost") or {}
     for at, pos, bpm, number, _ in p.get("clocks") or ():
         row = out.setdefault(number, [number, int(pos) + 1, int(pos) + 1, at, at, bpm])
-        row[2], row[4], row[5] = int(pos) + 1, at, bpm
+        row[2], row[4], row[5] = int(pos) + 1 + lost.get(number, 0), at, bpm
     last = max(out, default=None)
     return [[number, first, None if number == last and end - seen <= 1.5 * 60.0 / bpm + 0.1 else final - first + 1,
              round(lead + began, 2)] for number, (number, first, final, began, seen, bpm) in sorted(out.items())]

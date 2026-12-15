@@ -207,6 +207,17 @@ class Counting(unittest.TestCase):
         count_beat(d, 3, 128.0, 10.0 + period, dict(self.ST, rbid=8))
         self.assertEqual([list(p) for p in d["passes"]], [[1, 0, 1], [2, 2, 2], [3, 3, 3]])
 
+    def test_a_beat_before_the_tracks_first_is_not_counted(self):
+        period = 60 / 128
+        self.assertEqual(self.count([(-1, 0.0), (0, period), (1, 2 * period)]), [[1, 0, 1]])
+
+    def test_a_beat_lost_before_a_loop_goes_round_is_its_last(self):
+        period = 60 / 128
+        loop = [(k, k * period) for k in range(15)]             # beat 15 (from 0) is never heard
+        self.assertEqual(self.count(loop + [(0, 16 * period), (1, 17 * period)]), [[1, 0, 15], [2, 0, 1]])
+        jump = [(0, 14.6 * period), (1, 15.6 * period)]         # a jump between beats loses none
+        self.assertEqual(self.count(loop + jump), [[1, 0, 14], [2, 0, 1]])
+
     def test_a_short_stop_starts_another_pass(self):
         period = 60 / 128
         d = {}
@@ -247,6 +258,40 @@ class Marks(unittest.TestCase):
         self.assertEqual(mark["player"], 2)
 
 
+    def test_a_mark_is_never_past_the_end_of_its_pass(self):
+        players = {1: {"clocks": self.clocks(0, 1.0, 2)}, 2: {"clocks": []}}
+        self.assertIsNone(mark_of(players, 2, 1.0 + 2.6 * self.PERIOD, beat=True, ref=1))     # its third beat
+
+    def test_a_mark_is_on_a_pass_whose_second_beat_came_in_time(self):
+        players = {1: {"clocks": self.clocks(0, 1.0, 8, master=False)}, 2: {"clocks": self.clocks(100, 0.0, 16)}}
+        self.assertEqual(mark_of(players, 1, 1.3, ref=1)["player"], 2)
+
+
+class Beats(unittest.TestCase):
+    """Whether the replay may act on what a player's beats show."""
+    MARK = {"player": 2, "pass": 1, "track_beat": 129, "offset_ms": -100}
+
+    def performance(self, clock, stopped=False):
+        world = types.SimpleNamespace(player_clock=lambda n: clock)
+        return types.SimpleNamespace(world=world, clock=lambda: clock["t"] + 0.1, base={}, stopped=lambda: stopped)
+
+    def test_a_pass_of_one_beat_yet_is_waited_on(self):
+        clock = {"t": 100.0, "pos": 127, "bpm": BPM, "pass": 1, "passes": [[1, 127, 127]]}
+        self.assertEqual(Performance.place(self.performance(clock), self.MARK)[0], "wait")      # it may be stale
+        clock = dict(clock, pos=121, passes=[[1, 120, 121]])
+        self.assertEqual(Performance.place(self.performance(clock), self.MARK)[0], "at")
+
+    def test_a_stopped_player_is_not_playing(self):
+        clock = {"t": 100.0, "pos": 121, "bpm": BPM, "pass": 1, "passes": [[1, 120, 121]], "stopped": True}
+        self.assertEqual(Performance.place(self.performance(clock), self.MARK)[0], "wait")
+
+    def test_a_press_is_stopped_at_its_button_if_the_run_ended_or_its_pass_went(self):
+        clock = {"t": 100.0, "pos": 121, "bpm": BPM, "pass": 1}
+        self.assertIsNone(Performance.still(self.performance(clock), self.MARK))
+        self.assertIn("replay ended", Performance.still(self.performance(clock, stopped=True), self.MARK))
+        self.assertIn("went on to pass 2", Performance.still(self.performance(dict(clock, **{"pass": 2})), self.MARK))
+
+
 class Failures(unittest.TestCase):
     def test_a_worker_that_raises_is_reported_and_ends_the_replay(self):
         world = Players()
@@ -283,6 +328,12 @@ class Checks(unittest.TestCase):
         good = press(1, 1.0, (1, 1, 5, -50))
         for steps, passes, performance in (
                 ([dict(good, mark=dict(good["mark"], offset_ms=float("nan")))], {}, 0),
+                ([dict(good, mark=None)], {}, 0),
+                ([dict(good, expect=None)], {}, 0),
+                ([good], {"1": [[2, 1, 16, 0.0]]}, 0),             # not numbered from 1
+                ([good], {"1": [[1, 1, 16, 5.0], [2, 1, 16, 1.0]]}, 0),     # not in the order they began
+                ([good], {"1": [[1, 10, 16, 0.0]]}, 0),            # the mark's beat before its pass
+                ([good], {"1": [[1, 1, 3, 0.0]]}, 0),              # and after it
                 ([dict(good, mark=dict(good["mark"], offset_ms=True))], {}, 0),
                 ([dict(good, expect={"match": {"play": True}, "within": "soon"})], {}, 0),
                 ([good], {"one": [[1, 1, 16, 0.0]]}, 0),

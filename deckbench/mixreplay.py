@@ -112,13 +112,16 @@ class Performance:
         if not clock or not clock.get("bpm"):
             return "wait", "player %d is not playing" % n
         period = 60.0 / clock["bpm"]
-        if self.clock() - clock["t"] > 1.5 * period + STALE:
+        if clock.get("stopped") or self.clock() - clock["t"] > 1.5 * period + STALE:
             return "wait", "player %d is not playing" % n
         number = clock["pass"] - self.base.get(n, 0)
         if number > wanted:
             return "missed", "player %d is in pass %d, past pass %d" % (n, number, wanted)
         if number < wanted:
             return "wait", "player %d is in pass %d, not yet in pass %d" % (n, number, wanted)
+        passes = clock.get("passes") or ()
+        if passes and passes[-1][0] == clock["pass"] and passes[-1][1] == passes[-1][2]:
+            return "wait", "player %d has played one beat of pass %d yet" % (n, wanted)   # it may be a stale one
         return "at", clock["t"] + (int(mark["track_beat"]) - 1 - clock["pos"]) * period + mark["offset_ms"] / 1000.0
 
     def musical(self, step):
@@ -132,7 +135,7 @@ class Performance:
             state, value = self.place(mark)
             now = self.clock()
             latest = self.zero + float(step["at"]) + self.shift + LOST
-            if state == "missed" or state == "wait" and now > latest:
+            if state == "missed" or now > latest:
                 return self.done(step, False, "missed, not pressed: it goes on %s, and %s" % (where, value))
             if state == "wait":
                 self.sleep(TICK)
@@ -154,13 +157,25 @@ class Performance:
             if self.shift_at is None or float(step["at"]) >= self.shift_at:
                 self.shift, self.shift_at = value - (self.zero + float(step["at"])), float(step["at"])
         called = self.clock()
-        sent["_until"] = value + LATE       # checked again right before the button goes down
+        sent["_until"] = value + LATE       # both checked again right before the button goes down
+        sent["_still"] = lambda: self.still(mark)
         ok, message = self.scenario.do(self.world, sent, self.first_event, self.stopped)
         down = self.world.button_down(int(step["player"])) if ok else None
         timed = "on %s" % where
         if down is not None and down >= called:
             timed += ", its button down %+.0f ms from its place" % ((down - value) * 1000)
         self.done(step, ok, "%s. %s" % (timed, message) if message else timed)
+
+    def still(self, mark):
+        """Why a marked press must not go after all, right before its button: the replay ended, or its player went
+        on to another pass. None if it may."""
+        if self.stopped():
+            return "not pressed: the replay ended"
+        n = int(mark["player"])
+        clock = self.world.player_clock(n) or {}
+        if clock.get("pass") is not None and clock["pass"] - self.base.get(n, 0) != int(mark["pass"]):
+            return "missed, not pressed: player %d went on to pass %d" % (n, clock["pass"] - self.base.get(n, 0))
+        return None
 
     def guard(self, step):
         """The pad of a guarded press read before it: False, and the step reported, if it does not hold."""

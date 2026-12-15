@@ -107,20 +107,24 @@ then an `expect_player` that checks it, at their seconds after the start of the 
 A press done while a player was playing keeps its place in the music. The recording counts each player's beats in
 passes: a pass ends when the player jumps, loops back, stops or changes track. The press gets a `mark`, a beat of a
 pass of one player and how far from it the button went down. That player is the master the press was quantized to,
-else the pressed player, else any player that played, always on a beat of a pass the replay hears begin before the
-press. A quantized press is marked a quarter beat before the beat it took effect on, so the player's quantize puts it
+else the pressed player, else any player that played, always on a beat that pass played, of a pass whose second beat
+the replay hears before the press. A quantized press is marked a quarter beat before the beat it took effect on, so the player's quantize puts it
 on that beat again. For a start, that beat is the one the started player's own beats show it began on. A marked
 press's `at` is the time its button went down in the recording.
 
 The replay does the setup one step after the other, then gives each player a worker of its own, so presses on one
 beat to two players go down together. A press waits for its player's pass and works out its time from that player's
-latest beat until it goes. A press that cannot go down within 50 ms of its place, or whose player has gone on to a
-later pass, is missed: it fails and is not pressed. That time is checked again right before the button goes down.
+latest beat until it goes. It waits for the second beat of a pass, since the first can be one the player sent from
+where it stood. A press that cannot go down within 50 ms of its place, or whose player has gone on to a
+later pass, is missed: it fails and is not pressed. That time, the pass and whether the replay still runs are checked again
+right before the button goes down.
 Steps without a mark go by the clock, moved by how far the latest marked press in the recording was from its `at`.
 What each press must do (`expect`) is checked while the next steps go on. A step that raises an error fails and ends
 the replay. At the end, the replay checks that each player played its passes as recorded: where each began, on its
 beat or one late, and where each ended. A performance's steps all have `at`, and none has `on_beat`. A mark or an
-`expect` is only on a step of the performance, and `passes` need a `performance`.
+`expect` is only on a step of the performance, and `passes` need a `performance`. Each player's passes are numbered
+from 1 in the order they began, and a mark is on a beat of one of them. A beat lost on the link right before a loop
+goes round still counts as the last of its pass. A take that would not pass these checks is kept as a draft.
 
 On a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2, Record Mix keeps the exact loop, hot cue, beat jump, Quantize and Slip commands sent from the card or API.
 Replay checks the track, plus the active-loop state for loop buttons. It also checks a loop start or exit when the
@@ -240,8 +244,7 @@ the press only if the player has that track loaded and the pad holds a cue at `m
 `loop` says. With `stopped`, the player must not be playing. All of it is checked again right before the button goes
 down. For a recall, the read before the step's time stands for that one press, for 5 seconds, and only the track and
 transport are checked again, so the button goes down on time. A read older than that refuses the press, and so does a
-track loaded on the player since, the same one included. A load or a press the bench sends to that player drops the
-read. A delete, or a
+track loaded on the player since, the same one included, or a load or press the bench sent that player since. A delete, or a
 press with no read before it, reads the pad anew and checks the track and transport once more after that read. A track loaded in the moment
 between that last check and the button can still take the press, during a recording too. A delete is said done only when a cue list read after it shows the pad empty.
 Otherwise the step fails and the pad is left as it is. A cue list that does not decode in full counts as not read. A

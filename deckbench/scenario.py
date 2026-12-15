@@ -150,6 +150,18 @@ class Scenario:
                 for key, rows in self.passes.items()):
             raise ScenarioError("%s: passes are, by player number, [pass, first beat, beats or null, at] rows"
                                 % self.name)
+        for key, rows in self.passes.items():
+            if [row[0] for row in rows] != list(range(1, len(rows) + 1)) or any(
+                    a[3] > b[3] for a, b in zip(rows, rows[1:])):
+                raise ScenarioError("%s: the passes of player %s are not numbered from 1 in the order they began"
+                                    % (self.name, key))
+        for step in self.steps:
+            mark = step.get("mark")
+            if mark and self.passes and not any(
+                    row[0] == mark["pass"] and row[1] <= mark["track_beat"]
+                    and (row[2] is None or mark["track_beat"] <= row[1] + row[2])
+                    for row in self.passes.get(str(mark["player"]), ())):
+                raise ScenarioError("step %r: its mark is on no beat of the passes recorded" % (step,))
         if self.performance is not None:
             start = float(self.performance)
             for step in self.steps:
@@ -221,7 +233,7 @@ class Scenario:
         if do == "player" and ("press" in step) == ("load" in step):
             raise ScenarioError("step %r: player needs press or load" % (step,))
         mark = step.get("mark")
-        if mark is not None:
+        if "mark" in step:
             whole = lambda key, least: isinstance(mark.get(key), int) and not isinstance(mark[key], bool) \
                 and mark[key] >= least
             if (do != "player" or "press" not in step or not isinstance(mark, dict)
@@ -232,7 +244,7 @@ class Scenario:
                 raise ScenarioError("step %r: mark is {player, pass, track_beat, offset_ms}, on a player's press"
                                     % (step,))
         expect = step.get("expect")
-        if expect is not None:
+        if "expect" in step:
             if do != "player" or not isinstance(expect, dict) or not isinstance(expect.get("match"), dict):
                 raise ScenarioError("step %r: expect is {match, within}, what the player does after a player step"
                                     % (step,))
@@ -320,12 +332,12 @@ class Scenario:
                 out = [False, "not done"]
 
                 def press(step=step, out=out):
-                    out[:] = self.do(world, step, first_event)
+                    out[:] = self.do(world, step, first_event, cancel)
                 thread = threading.Thread(target=press, daemon=True)
                 thread.start()
                 pressing.append((thread, step, timed, out))
                 continue
-            ok, message = self.do(world, step, first_event)
+            ok, message = self.do(world, step, first_event, cancel)
             if timed:
                 message = ("%s. %s" % (timed, message)) if message else timed
             if ok and step.get("phase_to"):

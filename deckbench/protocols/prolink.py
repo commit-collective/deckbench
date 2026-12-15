@@ -698,7 +698,8 @@ class Prolink(Protocol):
         self.source_network = None
         self.held = {}                      # player address: a CUE held down, or on its way (hold_player_cue)
         self.held_lock = threading.Lock()
-        self.guard_reads = {}               # (number, button, guard, read): (when a guard_check read that pad, its loads)
+        self.guard_reads = {}               # (number, button, guard, read): (when read, its loads, its generation)
+        self.guard_gens = {}                # player: how many commands and loads the bench sent it
         self.downs = {}                     # player number: when the bench's last button press on it went down
         self.runtime = NetworkRuntime()
         self.observer = bool(observer)
@@ -2106,7 +2107,16 @@ class Prolink(Protocol):
         return 202, {'sent': True, 'confirmed': False}
 
     def player_api(self, parts, query, check=None):
-        """Arm a discovered player or request an explicit unicast action."""
+        """Arm a discovered player or request an explicit unicast action. A command or load drops the pad reads of
+        that player once it is sent, and moves its generation on (see forget_guards)."""
+        try:
+            return self.control_action(parts, query, check)
+        finally:
+            number = query.get("number", [None])[0]
+            if len(parts) == 4 and parts[2] in ("command", "load") and str(number).isdigit():
+                self.forget_guards(int(number))
+
+    def control_action(self, parts, query, check=None):
         if len(parts) != 4 or parts[2] not in ("arm", "command", "metadata", "load"):
             return 404, {"error": "no such player control"}
         devices = self.control_devices()
@@ -2120,8 +2130,6 @@ class Prolink(Protocol):
             if parts[3] != "refresh":
                 return 404, {"error": "unknown metadata action"}
             return self.refresh_metadata(device)
-        if parts[2] in ("command", "load"):
-            self.forget_guards(device["number"])
         if parts[2] == "arm":
             if parts[3] not in ("0", "1"):
                 return 400, {"error": "arm must be 0 or 1"}
@@ -2265,7 +2273,9 @@ class Prolink(Protocol):
         return number, button, json.dumps(params.get("guard"), sort_keys=True), params.get("_read")
 
     def forget_guards(self, number):
-        """Pad reads of player `number` no longer stand: the bench loaded or pressed something on it."""
+        """Pad reads of player `number` no longer stand: the bench loaded or pressed something on it. Its generation
+        moves on, so that a read under way, or one a press already took, does not stand either."""
+        self.guard_gens[number] = self.guard_gens.get(number, 0) + 1
         for key in [key for key in self.guard_reads if key[0] == number]:
             self.guard_reads.pop(key, None)
 
@@ -2280,15 +2290,20 @@ class Prolink(Protocol):
         if device is None:
             return False, "no player %d on the link" % number
         asked, loads = time.monotonic(), (device.get("status") or {}).get("loads")
+        generation = self.guard_gens.get(number, 0)
         ok, why = self.guarded(device, str(params.get("press")), params.get("guard"))
-        if ok and str(params.get("press")) in transport.HOT_CUES:
-            self.guard_reads[self.guard_key(number, str(params.get("press")), params)] = asked, loads
+        if ok and str(params.get("press")) in transport.HOT_CUES and self.guard_gens.get(number, 0) == generation:
+            self.guard_reads[self.guard_key(number, str(params.get("press")), params)] = asked, loads, generation
         return ok, why
 
     @staticmethod
     def too_late(params):
-        """Why a press must not go, right before its button: its time (`_until`, time.time(), set by a replay) has
-        passed. None if it may."""
+        """Why a press must not go, right before its button: the replay's own check (`_still`, which says why not,
+        or None) refuses it, or its time (`_until`, time.time()) has passed. None if it may."""
+        still = params.get("_still")
+        why = still() if callable(still) else None
+        if why:
+            return why
         until = params.get("_until")
         if until is not None and time.time() > until:
             return "missed, not pressed: its time passed %.0f ms before its button could go down" % (
@@ -2311,24 +2326,24 @@ class Prolink(Protocol):
         def check():
             def latest():
                 return next((d for d in self.control_devices() if d["online"] and d["number"] == number), None)
-            late = self.too_late(params)
-            if late:
-                return late
             seen["device"] = latest()
             if read is not None:
-                asked, loads = read
+                asked, loads, generation = read
                 if time.monotonic() - asked > self.GUARD_FRESH:
                     return "the hot cues of player %d were read %.1f s before the press, more than %g s: pad %s " \
                            "left as it is" % (number, time.monotonic() - asked, self.GUARD_FRESH, guard.get("pad"))
                 if ((seen["device"] or {}).get("status") or {}).get("loads") != loads:
                     return "player %d loaded a track since its hot cues were read: pad %s left as it is" % (
                         number, guard.get("pad"))
+                if self.guard_gens.get(number, 0) != generation:
+                    return "the bench sent player %d a command since its hot cues were read: pad %s left as it is" % (
+                        number, guard.get("pad"))
                 ok, why = self.guard_holds(seen["device"], guard)
-                return None if ok else why
-            ok, why = self.guarded(seen["device"], button, guard)
-            if ok:                                      # the read took a while: the track and transport as they are now
-                ok, why = self.guard_holds(latest(), guard)
-            return None if ok else why
+            else:
+                ok, why = self.guarded(seen["device"], button, guard)
+                if ok:                                  # the read took a while: the track and transport as they are now
+                    ok, why = self.guard_holds(latest(), guard)
+            return (None if ok else why) or self.too_late(params)   # last, after anything that takes time
         code, body = api("command", button, check=check)
         now = seen.get("device") or device
         if code >= 300:

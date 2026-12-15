@@ -492,7 +492,7 @@ class Sent(unittest.TestCase):
         beat = time.time() + 0.3
         world.next_beat = lambda target, beat_=None, after=None: beat
 
-        def do(self, world, step, first_event):
+        def do(self, world, step, first_event, cancel=None):
             started.append((step.get("player"), time.time()))
             time.sleep(0.3)                     # a press: its connect and its hold
             return True, "sent"
