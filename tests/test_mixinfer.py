@@ -460,6 +460,27 @@ class Sent(unittest.TestCase):
                 self.assertEqual([x["press"] for x in d.scenario["steps"] if x.get("press") and not x.get("inferred")],
                                  ["sync-off", "play-pause", "beat-loop-4", "loop-in"])
 
+    def test_presses_on_one_beat_to_two_players_are_sent_together(self):
+        import time
+        world, started = World(), []
+        beat = time.time() + 0.3
+        world.next_beat = lambda target, beat_=None, after=None: beat
+
+        def do(self, world, step, first_event):
+            started.append((step.get("player"), time.time()))
+            time.sleep(0.3)                     # a press: its connect and its hold
+            return True, "sent"
+        steps = [{"at": 0, "do": "player", "player": n, "press": "loop-out", "on_beat": {"player": n, "beat": 1}}
+                 for n in (1, 2, 2)] + [{"at": 0, "do": "log", "text": "after"}]
+        with patch.object(Scenario, "do", do):
+            results = Scenario({"steps": steps}).run(world)
+        (one, a), (two, b), (_, c) = [x for x in started if x[0]]
+        self.assertEqual((one, two), (1, 2))
+        self.assertLess(b - a, 0.1)
+        self.assertGreater(c - b, 0.25)          # the same player again: after its press
+        self.assertEqual([r[0]["do"] for r in results], ["player"] * 3 + ["log"])
+        self.assertTrue(all(ok for _, ok, _ in results))
+
     def test_a_step_is_done_only_if_the_player_is_as_it_was(self):
         world = World()
         results = Scenario({"steps": [

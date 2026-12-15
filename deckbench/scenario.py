@@ -197,7 +197,26 @@ class Scenario:
             if log:
                 log("%6.2f s  %s: %s%s" % (clock() - begin, step["do"], message or "ok", "" if ok else "  FAILED"))
 
+        # a press on a beat goes on by itself: the next press on the same beat, to another player, is not held back by
+        # its connect and its hold. Any other step waits for it first.
+        pressing = []
+
+        def pressed():
+            """Reports the presses that went on by themselves, once done: False if a required one failed."""
+            done = True
+            for thread, step, timed, out in pressing:
+                thread.join()
+                ok, message = out
+                report(step, ok, "%s. %s" % (timed, message) if message else timed)
+                done = done and (ok or not step.get("required"))
+            pressing.clear()
+            return done
+
         for step in self.steps:
+            alone = step.get("do") == "player" and "press" in step and step.get("on_beat") and "hold" not in step
+            if not (alone and all(other.get("player") != step.get("player") for _, other, _, _ in pressing)):
+                if not pressed():
+                    return results
             while True:
                 wait = begin + float(step.get("at", 0)) - clock()
                 if cancel and cancel():
@@ -216,6 +235,15 @@ class Scenario:
             timed = self.wait_beat(world, step, cancel)
             if timed is False:
                 return results
+            if alone and timed:
+                out = [False, "not done"]
+
+                def press(step=step, out=out):
+                    out[:] = self.do(world, step, first_event)
+                thread = threading.Thread(target=press, daemon=True)
+                thread.start()
+                pressing.append((thread, step, timed, out))
+                continue
             ok, message = self.do(world, step, first_event)
             if timed:
                 message = ("%s. %s" % (timed, message)) if message else timed
@@ -224,6 +252,7 @@ class Scenario:
             report(step, ok, message)
             if not ok and step.get("required"):
                 break
+        pressed()
         return results
 
     @staticmethod

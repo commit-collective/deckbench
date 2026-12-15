@@ -851,10 +851,14 @@ def build(players, events, name, titles=None):
             note(at, "player %d came on the link with track %d loaded: not replayed" % (n, d["rbid"]))
     # an expectation waits until it holds, and the next steps wait for it: it waits no longer than the gap to the next
     actions.sort(key=lambda a: a[0])
+    last = 0.0              # the time the step before was sent at
     for i, (at, step, match, within) in enumerate(actions):
         # a step on a beat is sent before its time and waits for the beat, but after the action before it: the runner
-        # does one step at a time, and a step waiting for its beat would hold back that action
-        sent = max(step.pop("send_at", at), actions[i - 1][0] if i else 0.0)
+        # does one step at a time, and a step waiting for its beat would hold back that action. After one on a beat,
+        # it may be sent with it: both wait for their beat, which may be the same one
+        sent = max(step.pop("send_at", at), last if i and actions[i - 1][1].get("on_beat") else
+                   actions[i - 1][0] if i else 0.0)
+        last = sent
         steps.append(dict({"at": sent}, **step))
         if match is None:
             continue

@@ -136,6 +136,7 @@ What is pressed on one of these players itself is worked out from what its statu
 - A loop of 2 beats or more set with IN and OUT, on whole beats, is made again with IN and OUT at the same beats.
   When it goes back to the cue the player started from, it is made with OUT alone, as the DJ did.
 - A press done on a beat is sent a quarter of a beat early, so that a player with Quantize on does it on that beat.
+  Presses on the same beat to different players go out together.
 
 What cannot be told is a problem: a loop of a beat or less on the older players, a search or a scratch while playing,
 a jump to a place that is no hot cue, a track that loads while the player plays. A search or a scratch while the player
