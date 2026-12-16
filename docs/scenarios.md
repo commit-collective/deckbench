@@ -94,8 +94,9 @@ when the recording began. The setup then presses MASTER and SYNC as they were, a
 the tempo master must not be it. The pitch fader of the tempo master, and of a player without SYNC, is set by hand as
 it was. The check before the replay compares it, and the setup ends the replay if it is more than 0.05 % away. A synced
 player that is not the tempo master follows the master, so its fader is not compared. When a player turns SYNC off or
-becomes the master during the take, the replay checks its fader there too, and ends if it is more than 0.05 % away. The recorded changes follow, each a `player` step
-then an `expect_player` that checks it, at their seconds after the start of the recording plus the setup's 12 seconds:
+becomes the master during the take, the replay checks its fader there too, and ends if it is more than 0.05 % away.
+The recorded changes follow, each a `player` step then an `expect_player` that checks it, at their seconds after the
+start of the recording plus the setup's 12 seconds, or 3 when no player loads a track:
 
 - a track loaded, from the same player's media and slot. A track from rekordbox on a computer, or from a CD, cannot be
   loaded by the bench: the setup waits for one loaded when the recording began, and one loaded later is a problem
@@ -114,14 +115,14 @@ press's `at` is the time its button went down in the recording.
 
 The replay does the setup one step after the other, then gives each player a worker of its own, so presses on one
 beat to two players go down together. A press waits for its player's pass and works out its time from that player's
-latest beat until it goes. It waits for the second beat of a pass, since the first can be one the player sent from
-where it stood. A press that cannot go down within 50 ms of its place, or whose player has gone on to a
-later pass, is missed: it fails and is not pressed. That time, the pass and whether the replay still runs are checked again
-right before the button goes down.
+latest beat until it goes, and its button goes down at that place, not before. It waits for the second beat of a
+pass, since the first can be one the player sent from where it stood. A press that cannot go down within 50 ms of its
+place, or whose player has stopped or gone on to a later pass, is missed: it fails and is not pressed. That time, the
+pass and whether the replay still runs are checked again right before the button goes down.
 Steps without a mark go by the clock, moved by how far the latest marked press in the recording was from its `at`.
 What each press must do (`expect`) is checked while the next steps go on. A step that raises an error fails and ends
-the replay. At the end, the replay checks that each player played its passes as recorded: where each began, on its
-beat or one late, and where each ended. A performance's steps all have `at`, and none has `on_beat`. A mark or an
+the replay. At the end, the replay checks that each player played its passes as recorded: where each began, within
+a beat either way since a player does not always send the beat it starts on, and where each ended. A performance's steps all have `at`, and none has `on_beat`. A mark or an
 `expect` is only on a step of the performance, and `passes` need a `performance`. Each player's passes are numbered
 from 1 in the order they began, and a mark is on a beat of one of them. A beat lost on the link right before a loop
 goes round still counts as the last of its pass. A take that would not pass these checks is kept as a draft.
