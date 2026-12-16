@@ -126,7 +126,7 @@ beat or one late, and where each ended. A performance's steps all have `at`, and
 from 1 in the order they began, and a mark is on a beat of one of them. A beat lost on the link right before a loop
 goes round still counts as the last of its pass. A take that would not pass these checks is kept as a draft.
 
-On a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2, Record Mix keeps the exact loop, hot cue, beat jump, Quantize and Slip commands sent from the card or API.
+On a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2, Record mix keeps the exact loop, hot cue, beat jump, Quantize and Slip commands sent from the card or API.
 Replay checks the track, plus the active-loop state for loop buttons. It also checks a loop start or exit when the
 recording saw that change. The active flag cannot verify a resize or whether an exited loop is saved.
 
@@ -188,7 +188,7 @@ A hot cue pressed from Deckbench before it read that track's hot cues is a probl
 instead of recalling one. Deckbench reads the cue list again after such a press, and the cue the replay checks for is
 the one that list has on the pad. Without that list the take is a draft.
 
-A scenario Record Mix made says `record_mix`, the version of Record Mix that made it. A scenario of another version,
+A scenario Record mix made says `record_mix`, the version of Record mix that made it. A scenario of another version,
 one made before versions, or a `clear` an older version made, is not run: record the take again. A scenario written by hand
 has no `record_mix` and runs as it is. A move the inference waits to explain with a cue list that never comes is said after 10
 seconds.

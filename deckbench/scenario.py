@@ -67,7 +67,7 @@ button goes down. For a recall, that read stands for that one press and for 5 se
 transport are checked again: a read older than that, or one before the player loaded a track, refuses the press. A guarded delete is done only once a cue list read after it shows the pad empty. A
 guard that does not hold fails the step, and a `required` one ends the scenario.
 
-A scenario Record Mix made says `record_mix`, the version of what it made (RECORD_MIX). One from another version is
+A scenario Record mix made says `record_mix`, the version of what it made (RECORD_MIX). One from another version is
 not run, and neither is a clear an older version made: record the take again.
 
 A recorded mix has a `performance`, the `at` where its setup ends. The steps before it are done one after the other.
@@ -103,7 +103,7 @@ ACTIONS = DECK_ACTIONS + ("loss", "log", "expect", "expect_unit", "expect_deck",
 REQUIRES = ("unit", "adapter")
 GUARD_NEEDS = {"source", "slot", "rbid", "pad"}
 GUARD_KEYS = GUARD_NEEDS | {"ms", "loop", "stopped"}     # a guard with another key is refused, never half checked
-RECORD_MIX = 5                  # what Record Mix makes now: a scenario of another version is not run
+RECORD_MIX = 5                  # what Record mix makes now: a scenario of another version is not run
 
 
 def pass_row(row):
@@ -125,7 +125,7 @@ class Scenario:
             raise ScenarioError("%s is a draft, not replayed:\n%s" % (self.name, "\n".join(
                 str(problem) for problem in data.get("problems") or ["it has problems"])))
         if self.recorded(data) and data.get("record_mix") != RECORD_MIX:
-            raise ScenarioError("%s was made by another version of Record Mix, so it is not run: its hot cue presses "
+            raise ScenarioError("%s was made by another version of Record mix, so it is not run: its hot cue presses "
                                 "may not check the pads as they must. Record the take again" % self.name)
         self.requires = list(data.get("requires", []))
         for need in self.requires:
@@ -175,7 +175,7 @@ class Scenario:
 
     @staticmethod
     def recorded(data):
-        """Whether `data` is a scenario Record Mix made, of any version, or a clear an older version made."""
+        """Whether `data` is a scenario Record mix made, of any version, or a clear an older version made."""
         return ("record_mix" in data or "made_pads" in data or "clear" in data
                 or str(data.get("name", "")).startswith("Clear the hot cues of")
                 or any(isinstance(s, dict) and ("inferred" in s or "made_cue" in s or "start" in s)

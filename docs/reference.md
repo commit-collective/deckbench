@@ -36,7 +36,7 @@ Options (`python -m deckbench --help`):
 - `--no-track-info`, `--no-waveforms`: start with Read track info by itself, or Read waveforms by itself, off.
   Neither setting is kept from one run to the next, so these are how to have them off from the start.
 - `--press-settle SECONDS`: the wait between connecting to a real player and pressing PLAY/PAUSE, CUE or a pad.
-  The default is 0.1 s. In a CDJ-2000NXS2 test, 0.05 s worked and 0 s missed CUE. Record Mix uses the setting
+  The default is 0.1 s. In a CDJ-2000NXS2 test, 0.05 s worked and 0 s missed CUE. Record mix uses the setting
   when it schedules pad presses in the exported scenario.
 - `--observe`: announce an observer, with no simulated playback decks, beat packets or database servers.
   `--observer-number N` selects its unused identity, announced at once. Without it, the number is a free 1 to 4,
@@ -167,7 +167,7 @@ older players can be, gets the original blue style, the overview and the detail 
 
 The strip and overview mark hot cues by slot number, memory cues with **M**, and the deck's current cue with **C**
 when its position is known. Occupied hot-cue pads are highlighted. The list comes from the player that hosts the
-track's media. Deckbench asks for it again after a delete or a press on an empty pad, and when Record Mix looks for a
+track's media. Deckbench asks for it again after a delete or a press on an empty pad, and when Record mix looks for a
 hot cue the DJ set during a take.
 
 The card draws the detail behind the strip's beats and the overview under it, as a bench deck's waveform. Each beat
@@ -292,7 +292,7 @@ scenario step. Load an analyzed rekordbox track first.
 Set up the intended loop state before a replay step. These commands use the
 player's button handlers and their effect depends on the deck's state.
 
-Record Mix saves these commands when Deckbench sends them, and works out those pressed on the
+Record mix saves these commands when Deckbench sends them, and works out those pressed on the
 player from what it does (see [Recording a mix](scenarios.md#recording-a-mix)). Remote recall of a saved
 hot loop landed one beat early in one hardware test.
 
