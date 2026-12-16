@@ -83,136 +83,149 @@ Python.
 
 ## Recording a mix
 
-RECORD MIX, in the Scenario tab, records what the real players do until it is pressed again. The recording becomes a
-scenario that does it again on the same players: it is put in the editor and kept in this browser under its name. A
-take that would have the name of one already kept gets a number after it, so no take replaces another. If the browser
-cannot keep it, the page says so: download it from the editor. The bench's own decks and the device under test are
-left out.
+RECORD MIX, in the Scenario tab, records what the real players do until it is pressed again. The take becomes a
+scenario that does it again on the same players. It opens in the editor and is kept in this browser under its name,
+with a number added if that name is taken. If the browser cannot keep it, the page says so: download it from the
+editor. The bench's own decks and the device under test are left out.
 
-A replay begins with a setup. Each player is checked: on the link, the same model, stopped. Each loads the track it had
-when the recording began. The setup then presses MASTER and SYNC as they were, and checks them: a player that was not
-the tempo master must not be it. The pitch fader of the tempo master, and of a player without SYNC, is set by hand as
-it was. The check before the replay compares it, and the setup ends the replay if it is more than 0.05 % away. A synced
-player that is not the tempo master follows the master, so its fader is not compared. When a player turns SYNC off or
-becomes the master during the take, the replay checks its fader there too, and ends if it is more than 0.05 % away.
-The recorded changes follow, each a `player` step then an `expect_player` that checks it, at their seconds after the
-start of the recording plus the setup's 12 seconds, or 3 when no player loads a track:
+### Recording a take you can replay
 
-- a track loaded, from the same player's media and slot. A track from rekordbox on a computer, or from a CD, cannot be
-  loaded by the bench: the setup waits for one loaded when the recording began, and one loaded later is a problem
-- PLAY, a pause, CUE pressed or held. A model that takes no button presses but has fader start (an older CDJ) gets
-  its START and STOP instead. A pause or CUE held on it, and any of these on a model with neither, is a problem
-- SYNC on or off, MASTER taken. A player that becomes the master by itself, because the master stopped, is only
-  checked: its MASTER is not pressed
+Deckbench sends nothing to the players while recording, and the replay can only press their buttons. So:
 
-A press done while a player was playing keeps its place in the music. The recording counts each player's beats in
-passes: a pass ends when the player jumps, loops back, stops or changes track. The press gets a `mark`, a beat of a
-pass of one player and how far from it the button went down. That player is the master the press was quantized to,
-else the pressed player, else any player that played, always on a beat that pass played, of a pass whose second beat
-the replay hears before the press. A quantized press is marked a quarter beat before the beat it took effect on, so the player's quantize puts it
-on that beat again. For a start, that beat is the one the started player's own beats show it began on. A marked
-press's `at` is the time its button went down in the recording.
+- Have every player on the link and stopped when the recording begins.
+- Start every track from a hot cue. Stop the player where the track should start, press an empty pad to set a hot cue
+  there, then start the track with that pad. On the CUE point, the press that sets the pad also starts the track, as
+  CDJs do, and that counts as a start from that pad.
+- Or start a track where it loaded: load it, touch nothing, then press PLAY. A jog, a search, a jump or CUE somewhere
+  else in between makes it a start that needs a hot cue. Where a track loads depends on the player's auto cue
+  setting, so keep that setting the same for the replay.
+- Set hot cues on the player, not from Deckbench, and keep one cue on a pad for the whole take. The cues stay on the
+  player, so the scenario replays as often as wanted.
+- Leave the pitch fader of the tempo master, and of any player without SYNC, where it was. A synced player that
+  follows the master may change its tempo.
+- Mixer faders and EQ are done by hand. When the mixer reports which channels are on air, each change is noted
+  ("player 2 on air"), as a cue for bringing its fader up.
 
-The replay does the setup one step after the other, then gives each player a worker of its own, so presses on one
-beat to two players go down together. A press waits for its player's pass and works out its time from that player's
-latest beat until it goes, and its button goes down at that place, not before. It waits for the second beat of a
-pass, since the first can be one the player sent from where it stood. A press that cannot go down within 50 ms of its
-place, or whose player has stopped or gone on to a later pass, is missed: it fails and is not pressed. That time, the
-pass and whether the replay still runs are checked again right before the button goes down.
-Steps without a mark go by the clock, moved by how far the latest marked press in the recording was from its `at`.
-What each press must do (`expect`) is checked while the next steps go on. A step that raises an error fails and ends
-the replay. At the end, the replay checks that each player played its passes as recorded: where each began, within
-a beat either way since a player does not always send the beat it starts on, and where each ended. A performance's steps all have `at`, and none has `on_beat`. A mark or an
-`expect` is only on a step of the performance, and `passes` need a `performance`. Each player's passes are numbered
-from 1 in the order they began, and a mark is on a beat of one of them. A beat lost on the link right before a loop
-goes round still counts as the last of its pass. A take that would not pass these checks is kept as a draft.
+### What is recorded
 
-On a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2, Record mix keeps the exact loop, hot cue, beat jump, Quantize and Slip commands sent from the card or API.
-Replay checks the track, plus the active-loop state for loop buttons. It also checks a loop start or exit when the
-recording saw that change. The active flag cannot verify a resize or whether an exited loop is saved.
+Deckbench records these, and the replay checks what each press did where it can:
 
-What is pressed on one of these players itself is worked out from what its statuses say it did. Such a step says
-`inferred`, and has an `only_if`: it is done only if the player has the track, plays, and loops or not as it did then.
+- A load, from the same player's media and slot. A track from rekordbox on a computer or from a CD cannot be loaded
+  by the bench, so the setup waits for one that was loaded when the recording began. The load carries the track's
+  title and artist when the bench has read them.
+- PLAY, a pause, CUE pressed or held. An older CDJ that takes no presses but has fader start gets START and STOP.
+- SYNC on or off, and MASTER taken. A player that becomes the master because the master stopped is only checked.
+- Ejects, as timed notes and `log` steps. The replay leaves ejecting to you.
+- On a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2, the loop, hot cue, beat jump, Quantize and Slip commands sent from the
+  card or the API. The replay checks the track, and the loop state after a loop button, including a loop start or
+  exit when the recording saw one. It cannot check a loop resize, or whether a loop that was left is saved.
+- On those three models, Deckbench also works out the hot cues, beat jumps and loops done on the player itself, from
+  its statuses as below. Such a step says `inferred` and has an `only_if`: it is done only if the player has the
+  track, plays, and loops or not as it did then.
 
-- A hot cue is a landing on one that the bench read with the track, even one a whole number of beats away, as a cue
-  pressed again after 16 beats is. Deckbench can match an earlier landing when it reads the list later in the
-  recording. Replay checks the reported landing. A CDJ-3000 says its place to the millisecond, and a landing within
-  40 ms of a hot cue is that cue. A place said so close to two jumps that it could be either one's is used for
-  neither.
-- A PLAY from a player paused or cued on one of the DJ's hot cues is replayed as a press of that hot cue. When the
-  statuses say it began to play somewhere else, a hot cue pressed on the player, that place says which cue. A hot cue
-  the DJ set during the recording is read too: when a PLAY or a landing is on no hot cue Deckbench knows, it reads the
-  track's cue list again and looks once more. A hot cue deleted from Deckbench is a problem, and so is a hot cue used
-  before Deckbench read where its cue is. Each hot cue the replay presses has a guard with that cue's place and type,
-  and is `required`: a pad that does not hold its cue ends the replay.
-- Any other move of a whole number of beats that the model has a jump for is a beat jump, unless the cue list read
-  after it has a hot cue where it landed.
-- A loop of 2 to 32 beats is known once it has gone round, and is made again with the beat loop of that length where it
-  starts. A CDJ-3000 says its loop's length, short ones too. Half, double and RELOOP/EXIT follow, and PLAY resumes
-  a paused loop. A loop that was left before it went round was not heard, and is left out.
-- A loop of 2 beats or more set with IN and OUT, on whole beats, is made again with IN and OUT at the same beats.
-  When it goes back to the cue the player started from, it is made with OUT alone, as the DJ did.
-- A press done on a beat is sent a quarter of a beat early, so that a player with Quantize on does it on that beat.
-  Presses on the same beat to different players go out together.
+How presses on the player are worked out:
 
-What cannot be told is a problem: a loop of a beat or less on the older players, a search or a scratch while playing,
-a jump to a place that is no hot cue, a track that loads while the player plays. A search or a scratch while the player
-is stopped only moves it: the next start then needs a hot cue. A pitch fader move of 0.05 % or more on the tempo master, or on a player without SYNC, is a
-problem too. A synced player that follows the master may change its tempo. When a player turns SYNC off or becomes the
-master, its fader from then on is the one checked. Ejects stay timed `log` steps and notes. Mixer faders and EQ are
-done by hand.
+- A landing on a hot cue of the track is that hot cue, even a whole number of beats away, as when a cue is pressed
+  again after 16 beats. A CDJ-3000 says its place to the millisecond, and a landing within 40 ms of a hot cue is that
+  cue. A place that could be either of two jumps is used for neither. The replay checks where the player says it
+  landed.
+- A PLAY from a player paused or cued on a hot cue is a press of that hot cue. When the player starts somewhere else,
+  as when a hot cue is pressed on it, that place says which cue.
+- A hot cue set during the take is read too. When a PLAY or a landing is on no hot cue Deckbench knows, it reads the
+  track's cue list again, and it can match an earlier landing with a list read later.
+- Any other move of a whole number of beats that the model can jump is a beat jump, unless a cue list read after it
+  has a hot cue there.
+- A loop of 2 to 32 beats is known once it has gone round, and is made again with the beat loop of that length where
+  it starts. A CDJ-3000 says its loop's length, short ones too. Half, double and RELOOP/EXIT follow, and PLAY resumes
+  a paused loop. A loop left before it went round is left out.
+- A loop of 2 beats or more set with IN and OUT on whole beats is made again with IN and OUT. One that goes back to
+  the cue the player started from is made with OUT alone, as the DJ did.
 
-Start every track from a hot cue. Recording presses nothing on the players. To start a track somewhere, stop the
-player there, press an empty hot cue pad to set a hot cue, then start the track with that pad. The replay loads the
-track and presses that hot cue for the PLAY. On the CUE point, the press that sets the pad also starts the track, as
-CDJs do: that counts as a start from that pad. Before that press it reads the pad again, right before the button goes
-down: if the pad no longer holds that cue, of that type and at that place, the replay ends there with a message, and
-it never sets a cue. The read and the press are two messages to the player, so this holds only while nobody edits that
-player's pads or loads a track on it during the replay. The hot cues stay on the player, so the scenario replays as
-often as wanted. So a pad keeps one cue for the whole take: a pad used at two places is a problem, and so is a pad
-set from Deckbench, which the replay cannot do. Set hot cues on the player itself.
+### Drafts
 
-A track can also start where it loaded: load it, touch nothing, then press PLAY. The replay loads it and presses PLAY.
-Any move between the load and the PLAY (a jog, a search, a jump, CUE somewhere else) makes it a start that needs a hot
-cue. Where a track loads depends on the player's auto cue setting, so keep it the same for the replay.
+What a take cannot replay is a problem. It is shown under RECORD MIX as it happens, with the player, the time and
+what to do instead. A move still being worked out is shown once it has settled, a few seconds later, or after 10
+seconds if it waits for a cue list that never comes. A take with problems is kept as a draft: its name begins with
+"Draft:", it says `"draft": true`, it lists its `problems`, and it is kept apart from the scenarios. A replay refuses
+it with that list. The problems are:
 
-On a model with hot cue pads (a CDJ-3000, CDJ-2000NXS2 or XDJ-1000MK2), any other PLAY on no hot cue of the track is a
-problem: from the player's cue, from CUE held, or from a place where it was paused. A model without pads plays from
-where it loaded or stopped, and a PLAY from anywhere else is a problem on it. A player that was playing when the
-recording began, or came on the link during it, is a problem too.
+- A PLAY that is not from a hot cue or from where the track loaded. On a model with hot cue pads, that is a PLAY from
+  the player's cue, from CUE held, or from where it was paused. A model without pads plays from where it loaded or
+  stopped, and a PLAY from anywhere else is a problem on it.
+- A pause or CUE held on a model that only has fader start, and any of these on a model with neither.
+- A pad used at two places, a pad set from Deckbench, and a hot cue deleted from Deckbench.
+- A hot cue used before Deckbench read where its cue is. That includes one pressed from Deckbench before it read the
+  track's hot cues, since the replay could set a cue there instead of recalling one. After such a press Deckbench
+  reads the cue list again, and the replay checks for the cue that list has on the pad.
+- A search or a scratch while playing, a jump that Deckbench cannot tell as a hot cue or a beat jump, and a loop of a
+  beat or less on the older players. A search or a scratch while stopped only moves the player, and the next start
+  then needs a hot cue.
+- A track that loads while the player plays, or one from rekordbox on a computer or a CD loaded during the take.
+- A move of 0.05 % or more of the pitch fader of the tempo master or of a player without SYNC. When a player turns
+  SYNC off or becomes the master, its fader is watched from then on.
+- A player that was playing when the recording began, or came on the link during it.
 
-Each problem is shown under RECORD MIX as it happens, with the player, the time and what to do instead. A move the
-inference is still working out is shown once it has settled, a few seconds later. A take with problems is kept as a
-draft: its name begins with "Draft:", it says `"draft": true` and lists its `problems`, and it is kept in this browser
-apart from the scenarios. A replay refuses it with that list. A take with no problem is saved as a scenario.
-A hot cue pressed from Deckbench before it read that track's hot cues is a problem: the replay could set a cue there
-instead of recalling one. Deckbench reads the cue list again after such a press, and the cue the replay checks for is
-the one that list has on the pad. Without that list the take is a draft.
+### Replaying
 
-A scenario Record mix made says `record_mix`, the version of Record mix that made it. A scenario of another version,
-one made before versions, or a `clear` an older version made, is not run: record the take again. A scenario written by hand
-has no `record_mix` and runs as it is. A move the inference waits to explain with a cue list that never comes is said after 10
-seconds.
+A replay needs Player control on, and for the loads a bench deck with a number from 1 to 4 that no real player uses.
+The media must hold the same tracks with the same ids. Before it runs, RUN checks each player and its model, Player
+control, the presses each model takes, that the players are stopped, the bench deck for loads, and each track on its
+player's media, with its title compared to the recording's. What is not ready is listed under the scenario's status,
+and the scenario runs only if asked to anyway. `POST /api/scenario/check` does the same with the scenario as its body.
 
-A track's title and artist go with its load when the bench has read them (Read track info, or a player's card). When a
-mixer on the link reports which channels are on air, each change is noted too, "player 2 on air", for bringing its
-fader up by hand. After a start on another player's beat, the check that follows says how far the player's beats came
-from that player's, in milliseconds (`phase_to`).
+The setup comes first. It checks that each player is on the link, the same model and stopped, loads the track each had
+when the recording began, and presses MASTER and SYNC as they were. The tempo master must be the same player as in the
+recording. Set the pitch faders by hand: the setup compares the fader of the tempo master, and of each player without
+SYNC, to the recording's, and ends the replay if one is more than 0.05 % away. The fader of a synced player that
+follows the master is not compared. When a player turns SYNC off or becomes the master during the take, the replay
+checks its fader again there, and a difference of more than 0.05 % ends the replay. The setup's checks are `required`,
+so a missing player, another model or a track that does not load ends the replay there. The recorded changes follow,
+each at its time in the recording plus the setup's 12 seconds, or 3 when no player loads a track.
 
-Before a scenario with real players runs, RUN asks the bench whether everything it needs is there: each player and its
-model, Player control, the presses each model takes, stopped players, a bench deck to send loads from, and each track
-on its player's media, with its title compared to the recording's. What is not ready is listed under the scenario's
-status, and it runs only if asked to anyway. `POST /api/scenario/check` does the same with the scenario as its body.
+Each player then gets a worker of its own, so presses on one beat to two players go down together. A press with a
+`mark` goes down at its place in the music, worked out from that player's latest beat until it goes. A press on a beat
+is sent a quarter of a beat early, so a player with Quantize on does it on that beat. A press waits for the second
+beat of its pass, since the player may send the first from where it stood. A press that cannot go down within 50 ms of
+its place, or whose player has stopped or gone on to a later pass, is missed: it fails and is not pressed. Right
+before the button goes down, Deckbench checks again that the replay still runs, that the player is on the same pass
+and that the press is not too late. Other steps go by the clock.
 
-Replaying needs what any `player` step needs: Player control on, and for the loads a bench deck with a number from 1 to
-4 that no real player uses. The media must hold the same tracks with the same ids. The setup's checks are `required`:
-when one fails (a player missing, another model, a track that does not load) the replay ends there. Later, an
-expectation that fails says where the replay went another way, and the replay goes on.
+Each hot cue press has a `guard` with that cue's place and type, and is `required`. Shortly before the press, up to
+two seconds ahead, the replay reads the pad. If it no longer holds that cue, the replay ends there with a message. It
+never sets a cue. The read and the press are two messages to the player, so leave that player's pads and track alone
+during the replay.
 
-A capture of the link gives a scenario offline: `python -m deckbench.mixrecord CAPTURE.json --out mix.json`
-reads Export capture's file or what `--capture` wrote. A capture holds no cue lists and no presses from Deckbench, so a
-take that starts from hot cues comes out of it as a draft. The API is `POST /api/mix/start`, `POST /api/mix/stop`, which
-answers `{"scenario": ...}`, and `GET /api/mix`.
+What each press must do is checked while the next steps go on. A failed check says where the replay went another way,
+and the replay goes on unless the check is `required`. A step that raises an error ends it. After a start on another
+player's beat, the check says how far apart their beats were, in milliseconds (`phase_to`). At the end, the replay
+checks that each player played its passes as recorded: where each ended, and where each began, within a beat either
+way since a player does not always send the beat it starts on.
+
+### The recorded scenario
+
+The recording counts each player's beats in passes, numbered from 1 in the order they began. A pass ends when the
+player jumps, loops back, stops or changes track. A beat lost on the link right before a loop goes round still counts
+as the last of its pass.
+
+The scenario's `performance` is the second at which the setup ends and the recorded performance begins. Each step has
+`at`, its seconds after the start of the recording plus the setup's time, and for a marked press the moment its button
+went down. A press made while a player was playing has a `mark` when Deckbench can place it on a player's beats: a
+beat of a pass of that player, and how far from it the button went down. The player is the one the press was quantized
+to when it was the tempo master, else the pressed player, else the tempo master or any other player that played. The
+pass must have reached its second beat before the press. A quantized press is marked a quarter beat before the beat it
+took effect on. For a start, that beat is the one the started player's own beats show it began on. A step without a
+mark goes by the clock, moved by how far the latest marked press in the recording was from its `at`. No step of the
+performance has `on_beat`. A mark or an `expect` is only on a step of the performance, and `passes` need a
+`performance`. A take that breaks these rules is kept as a draft.
+
+A take's scenario says `record_mix`, the version of Record mix that made it. One of another version, one made before
+versions, or a `clear` an older version made, is not run: record the take again. A scenario written by hand has no
+`record_mix` and runs as it is.
+
+A capture of the link gives a scenario offline: `python -m deckbench.mixrecord CAPTURE.json --out mix.json` reads
+Export capture's file or what `--capture` wrote. A capture holds no cue lists and no presses from Deckbench, so a take
+that starts from hot cues comes out of it as a draft. The API is `POST /api/mix/start`, `POST /api/mix/stop` (which
+answers `{"scenario": ...}`) and `GET /api/mix`.
 
 ## Expecting things of the device
 
