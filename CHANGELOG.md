@@ -2,6 +2,14 @@
 
 Newest first. A release is a tagged commit.
 
+## Not yet released
+
+The decks can report a loop from the track's first beat the way a CDJ-2000NXS2 was seen to.
+
+### Simulated decks
+
+- The `first_loop_unflagged` setting clears a deck's play flag while it loops from its track's first beat, as seen on a CDJ-2000NXS2. It is off by default.
+
 ## v0.8.0
 
 Record a mix on the real players and replay it on them. The page has pads for three player models, and a player's

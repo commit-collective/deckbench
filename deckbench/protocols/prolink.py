@@ -187,6 +187,7 @@ class LinkDeck:
         self.net = net
         self.ports = ports
         self.refuse_db = refuse_db          # the database server turns requests down (as it does a stranger's)
+        self.first_loop_unflagged = False   # a loop from the track's first beat clears the play flag, as seen on a CDJ-2000NXS2
         self.strict = strict                # answers only the players it knows, as a CDJ-2000NXS2 does (see session())
         self.deck = deck
         self.address = address              # the address it is on
@@ -243,7 +244,7 @@ class LinkDeck:
         # of the master role to a deck without bit 7.
         deck = self.deck
         f = 0x84
-        if deck.playing:
+        if deck.playing and not (self.first_loop_unflagged and deck.loop and deck.loop[0] == 0):
             f |= 0x40
         if deck.on_air if deck.on_air is not None else deck.playing:
             f |= 0x08                                    # on air: a mixer says so, and with none it is while it plays
@@ -2660,6 +2661,7 @@ class Prolink(Protocol):
     def settings(self):
         links = list(self.decks.values())
         return {"strict": any(l.strict for l in links), "refuse_db": any(l.refuse_db for l in links),
+                "first_loop_unflagged": any(l.first_loop_unflagged for l in links),
                 "claim": self.claim, "mixer": self.mixer.on, "profile": self.profile, "observer": self.observer,
                 "player_control": self.control_on, "auto_track_info": self.auto_info, "auto_waveforms": self.auto_waves,
                 "track_audio": self.track_audio, "keep_track_audio": self.keep_track_audio,
@@ -2702,7 +2704,7 @@ class Prolink(Protocol):
             return True
         if name == "mixer" and value in ("0", "1", 0, 1, True, False):
             return self.mixer.set_on(str(value) in ("1", "True"))
-        if name in ("strict", "refuse_db") and value in ("0", "1", 0, 1, True, False):
+        if name in ("strict", "refuse_db", "first_loop_unflagged") and value in ("0", "1", 0, 1, True, False):
             for link in self.decks.values():
                 setattr(link, name, str(value) in ("1", "True"))
             log("%s %s" % (name.replace("_", "-"), "on" if self.settings()[name] else "off"))

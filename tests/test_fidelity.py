@@ -297,6 +297,20 @@ class Profiles(unittest.TestCase):
             self.assertEqual(p[0xB6], 1, profile)
             self.assertEqual(net.decks[2].keepalive()[0x0C:0x0C + len(name)], name)
 
+    def test_a_loop_from_the_first_beat_can_clear_the_play_flag(self):
+        world = world_of(2)
+        net = Prolink(world, ports=fresh())
+        deck = world.decks[2]
+        deck.playing, deck.loop = True, (0.0, 4.0)
+        p = self.status_of(net)
+        self.assertEqual((p[0x7B], p[0x89] & 0x40), (4, 0x40))            # by default the flag stays
+        self.assertTrue(net.set_option("first_loop_unflagged", "1"))
+        p = self.status_of(net)
+        self.assertEqual((p[0x7B], p[0x89] & 0x40), (4, 0))
+        deck.loop = (8.0, 4.0)                                             # a loop further on keeps it
+        self.assertEqual(self.status_of(net)[0x89] & 0x40, 0x40)
+        self.assertTrue(net.settings()["first_loop_unflagged"])
+
     def test_default_status_sets_compatibility_flag(self):
         net = Prolink(world_of(2), ports=fresh())
         self.assertEqual(self.status_of(net)[0xB6], 1)

@@ -121,8 +121,8 @@ Options (`python -m deckbench --help`):
     GET  /api/deck/<n>/audio.wav      the deck's sound file as a WAV, which the page's Listen button plays for it (404 if it has none)
     GET  /api/deck/<n>/waveform       its loudness, 100 values a second of 0 to 100, which the deck's strip draws behind its grid
     POST /api/deck/<n>/unplug         the cable is pulled (also plug, and silence/<seconds>)
-    POST /api/settings/<name>/<value> strict, refuse_db, player_control, auto_track_info, auto_waveforms, track_audio and
-                                      keep_track_audio (0 or 1),
+    POST /api/settings/<name>/<value> strict, refuse_db, player_control, auto_track_info, auto_waveforms, track_audio,
+                                      keep_track_audio and first_loop_unflagged (0 or 1),
                                       model (the name the decks announce)
     GET  /api/unit                    what is known of the device under test (the network's word, and the adapters')
     POST /api/unit/press/<control>    press a control of the device under test through an adapter
